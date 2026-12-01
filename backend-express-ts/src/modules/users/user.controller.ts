@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { authentication } from "../../middleware/authentication.middleware";
 import { validation } from "../../middleware/validation.middleware";
+import memoryService from "../memories/memory.service";
+import { listUserMemories } from "../memories/memory.validation";
 import userService from "./user.service";
 import * as validators from "./user.validation";
 
@@ -14,5 +16,6 @@ router.delete("/me", userService.deleteMe);
 router.get("/me/sessions", userService.listSessions);
 router.delete("/me/sessions/:sessionId", validation(validators.sessionIdParam), userService.revokeSession);
 router.get("/:userId", validation(validators.userIdParam), userService.getPublicProfile);
+router.get("/:userId/memories", validation(listUserMemories), memoryService.listForUser);
 
 export default router;

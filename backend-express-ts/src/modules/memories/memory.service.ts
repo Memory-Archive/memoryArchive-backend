@@ -1,10 +1,21 @@
 import type { Request, Response } from "express";
+import { In, type SelectQueryBuilder } from "typeorm";
+import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
-import { CollectionMember, CollectionMemory, Memory, Place, Tag } from "../../DB/models";
+import { Friendship, Memory, Place, Tag, User } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
-import { NotImplementedException } from "../../utils/errors/app.error";
+import { BadRequestException, NotFoundException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
-import type { ListMemoriesQuery } from "./memory.validation";
+import { canReadMemorySql, findOwnMemory, isFriendOfOwnerSql } from "./memory.access";
+import type {
+  CreateMemoryDTO,
+  ListMemoriesQuery,
+  ListUserMemoriesQuery,
+  MemoryFeedQuery,
+  OnThisDayQuery,
+  SetMemoryTagsDTO,
+  UpdateMemoryDTO,
+} from "./memory.validation";
 
 /**
  * PRIVACY / WHO CAN SEE A MEMORY
@@ -18,38 +29,27 @@ import type { ListMemoriesQuery } from "./memory.validation";
  *   1. they own it (memories.user_id), or
  *   2. visibility = "friends" and they are friends with the owner, or
  *   3. it is in a collection they own or are a member of (explicit sharing).
- * Only the owner can EDIT, DELETE, change visibility, or set tags.
+ * Only the owner can EDIT, DELETE, change visibility, favourite, or set tags.
  * Soft-deleted memories (deleted_at IS NOT NULL) are invisible to everyone.
  *
- * Write this check ONCE (e.g. canReadMemory(userId, memoryId)) and reuse it in
- * media, comments, reactions and favourites. If the check fails, return 404,
+ * The check lives in memory.access.ts (findReadableMemory / findOwnMemory).
+ * Media, comments and reactions must use it too. If the check fails, return 404,
  * not 403, so nobody can tell that a private memory exists.
  *
- * DB is ready: `memories.visibility` ('private' | 'friends', default 'private',
- * enum MEMORY_VISIBILITIES) and the `friendships` table (see friendship.model.ts).
- * Friends of X = friendships with status 'accepted' where X is requester or addressee.
- * Still TODO: the `friends` module (API) itself.
- *
- * FAVOURITE MEMORIES (decided, DB column exists): `memories.is_favourite`
- * (entity field `isFavourite`, default false). A user can only favourite their
- * OWN memories. Friends and collection members can never star someone else's
- * memory, and must never see the owner's isFavourite value (owner-only field,
- * like tags).
+ * Owner-only fields: `isFavourite` and `tags` are never shown to anyone but the owner.
  */
 class MemoryService {
   private readonly memoryModel = new DBService(Memory);
   private readonly placeModel = new DBService(Place);
   private readonly tagModel = new DBService(Tag);
-  private readonly collectionMemoryModel = new DBService(CollectionMemory);
-  private readonly collectionMemberModel = new DBService(CollectionMember);
+  private readonly userModel = new DBService(User);
+  private readonly friendshipModel = new DBService(Friendship);
 
   // GET /memories  - current user's OWN memories with filters + pagination.
-  // Filters to add: ?favourite=true (is_favourite = 1), ?visibility=private|friends.
-  // Always add deleted_at IS NULL.
-  // Full-text: MATCH(title, description) AGAINST (:q IN NATURAL LANGUAGE MODE) via query builder.
   list = async (req: Request, res: Response): Promise<Response> => {
     const userId = currentUserId(req);
-    const { page, limit, from, to, placeId, tagId, q, sort } = req.query as unknown as ListMemoriesQuery;
+    const { page, limit, from, to, placeId, tagId, q, favourite, visibility, sort } =
+      req.query as unknown as ListMemoriesQuery;
 
     // Query builders skip soft-deleted rows (deleted_at IS NULL) by default.
     const qb = this.memoryModel.repo
@@ -60,6 +60,8 @@ class MemoryService {
     if (from) qb.andWhere("m.memoryDate >= :from", { from });
     if (to) qb.andWhere("m.memoryDate <= :to", { to });
     if (placeId) qb.andWhere("m.placeId = :placeId", { placeId });
+    if (favourite !== undefined) qb.andWhere("m.isFavourite = :favourite", { favourite });
+    if (visibility) qb.andWhere("m.visibility = :visibility", { visibility });
     // EXISTS rather than a JOIN, so a memory never appears twice and the page count stays right.
     if (tagId) {
       qb.andWhere("EXISTS (SELECT 1 FROM memory_tags mt WHERE mt.memory_id = m.id AND mt.tag_id = :tagId)", { tagId });
@@ -67,14 +69,7 @@ class MemoryService {
     // Uses the memories_search_idx FULLTEXT index.
     if (q) qb.andWhere("MATCH(m.title, m.description) AGAINST (:q IN NATURAL LANGUAGE MODE)", { q });
 
-    // Timeline order. id is the final tie-breaker so pages never overlap or skip rows.
-    // In MySQL, NULLs sort last under DESC and first under ASC, so memories without a time
-    // come after timed ones on the same day when newest-first.
-    const dir = sort === "oldest" ? "ASC" : "DESC";
-    qb.orderBy("m.memoryDate", dir)
-      .addOrderBy("m.memoryTime", dir)
-      .addOrderBy("m.createdAt", dir)
-      .addOrderBy("m.id", dir);
+    this.orderTimeline(qb, sort);
 
     // offset/limit (plain SQL LIMIT) is safe because the only join is many-to-one,
     // so it can't multiply rows.
@@ -83,25 +78,7 @@ class MemoryService {
       .limit(limit)
       .getManyAndCount();
 
-    // Tags are many-to-many, so they're loaded for the whole page in one extra query
-    // instead of being joined above (which would break the LIMIT).
-    const tagsByMemory = new Map<string, Tag[]>();
-    if (items.length) {
-      const tags = await this.tagModel.repo
-        .createQueryBuilder("t")
-        .innerJoin("t.memories", "tm")
-        .addSelect("tm.id")
-        .where("tm.id IN (:...ids)", { ids: items.map((m) => m.id) })
-        .orderBy("t.name", "ASC")
-        .getMany();
-      for (const { memories, ...tag } of tags) {
-        for (const { id } of memories) {
-          const list = tagsByMemory.get(id) ?? [];
-          list.push(tag as Tag);
-          tagsByMemory.set(id, list);
-        }
-      }
-    }
+    const tagsByMemory = await this.loadTags(items.map((m) => m.id));
 
     return successResponse(res, {
       data: {
@@ -111,52 +88,289 @@ class MemoryService {
     });
   };
 
-  // POST /memories  - validate placeId exists and tagIds belong to the user; create in a transaction.
-  // Once the column exists: accept `visibility` ('private' | 'friends'), default 'private'.
-  // Reject any other value, including 'public'.
+  // POST /memories
+  // placeId must exist and every tagId must belong to the user (400 otherwise).
+  // The memory and its tag links are created in one transaction.
   create = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { tagIds, ...fields } = req.body as CreateMemoryDTO;
+    const uniqueTagIds = [...new Set(tagIds ?? [])];
+
+    await this.assertPlaceExists(fields.placeId);
+    await this.assertOwnTags(userId, uniqueTagIds);
+
+    const memoryId = await AppDataSource.transaction(async (manager) => {
+      const memory = await manager.save(manager.create(Memory, { ...fields, userId }));
+      if (uniqueTagIds.length) {
+        await manager.createQueryBuilder().relation(Memory, "tags").of(memory.id).add(uniqueTagIds);
+      }
+      return memory.id;
+    });
+
+    const memory = await this.loadMemoryForViewer(userId, memoryId);
+    return successResponse(res, { status: 201, message: "Memory created", data: { memory } });
   };
 
-  // GET /memories/:memoryId  - with place, tags, cover/media.
-  // Uses the read rule above (owner / friend + 'friends' / collection member); 404 otherwise.
-  // Tags are the owner's private labels: only include them when the viewer is the owner.
+  // GET /memories/:memoryId  - with place, media and owner.
+  // Uses the read rule (owner / friend + 'friends' / collection member); 404 otherwise.
   getById = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const viewerId = currentUserId(req);
+    const { memoryId } = req.params as { memoryId: string };
+
+    const memory = await this.loadMemoryForViewer(viewerId, memoryId);
+    return successResponse(res, { data: { memory } });
   };
 
-  // PATCH /memories/:memoryId  (owner only) - can also change `visibility` and `isFavourite`.
-  // MySQL 5.7 ignores CHECK constraints, so the validator is the ONLY thing stopping a bad
-  // visibility value: use z.enum(MEMORY_VISIBILITIES) from common/enums.ts.
+  // PATCH /memories/:memoryId  (owner only) - any memory field, including visibility and isFavourite.
   update = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { memoryId } = req.params as { memoryId: string };
+    const changes = req.body as UpdateMemoryDTO;
+
+    await findOwnMemory(userId, memoryId);
+    await this.assertPlaceExists(changes.placeId);
+    await this.memoryModel.update({ id: memoryId }, changes);
+
+    const memory = await this.loadMemoryForViewer(userId, memoryId);
+    return successResponse(res, { message: "Memory updated", data: { memory } });
   };
 
   // DELETE /memories/:memoryId  - soft delete (owner only).
   remove = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { memoryId } = req.params as { memoryId: string };
+
+    await findOwnMemory(userId, memoryId);
+    await this.memoryModel.softDelete({ id: memoryId });
+    return successResponse(res, { message: "Memory deleted" });
   };
 
-  // PUT /memories/:memoryId/tags  - replace the memory's tag set (tags must belong to the user).
+  // PUT /memories/:memoryId/tags  - replace the memory's tag set (owner only; tags must be the user's).
   setTags = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { memoryId } = req.params as { memoryId: string };
+    const uniqueTagIds = [...new Set((req.body as SetMemoryTagsDTO).tagIds)];
+
+    await findOwnMemory(userId, memoryId);
+    await this.assertOwnTags(userId, uniqueTagIds);
+
+    await AppDataSource.transaction(async (manager) => {
+      const tags = manager.createQueryBuilder().relation(Memory, "tags").of(memoryId);
+      const current = await tags.loadMany<Tag>();
+      const currentIds = current.map((t) => t.id);
+      await tags.addAndRemove(
+        uniqueTagIds.filter((id) => !currentIds.includes(id)),
+        currentIds.filter((id) => !uniqueTagIds.includes(id)),
+      );
+    });
+
+    const memory = await this.loadMemoryForViewer(userId, memoryId);
+    return successResponse(res, { message: "Tags updated", data: { memory } });
   };
 
-  // ---------------------------------------------------------------------------
-  // PLANNED ENDPOINTS (not routed yet; DB is ready, need the friends module first)
-  //
-  // GET /memories/feed           - memories from the user's friends where
-  //                                visibility = 'friends', newest first, paginated.
-  // GET /users/:userId/memories  - one friend's 'friends' memories. 404 if not friends
-  //                                (lives in the users module, uses the same read rule).
-  // GET /memories/on-this-day    - the user's own memories with the same month/day in
-  //                                earlier years (index memories_on_this_day_idx exists).
-  // Favourites (owner only; 404 if the memory isn't yours or is soft-deleted):
-  //   POST   /memories/:memoryId/favourite  - set is_favourite = true
-  //   DELETE /memories/:memoryId/favourite  - set is_favourite = false
-  //   GET    /memories?favourite=true       - filter on the existing list endpoint
-  //                                           (no separate /favourites route needed).
-  // ---------------------------------------------------------------------------
+  // POST /memories/:memoryId/favourite    - star your own memory.
+  // DELETE /memories/:memoryId/favourite  - unstar it.
+  addFavourite = async (req: Request, res: Response): Promise<Response> => this.setFavourite(req, res, true);
+  removeFavourite = async (req: Request, res: Response): Promise<Response> => this.setFavourite(req, res, false);
+
+  // GET /memories/feed  - friends' memories with visibility = 'friends', newest first.
+  // Each item has `owner` (id, username, displayName). No isFavourite, no tags.
+  feed = async (req: Request, res: Response): Promise<Response> => {
+    const viewerId = currentUserId(req);
+    const { page, limit } = req.query as unknown as MemoryFeedQuery;
+
+    const [items, total] = await this.memoryModel.repo
+      .createQueryBuilder("m")
+      .innerJoin("m.user", "owner")
+      .addSelect(["owner.id", "owner.username", "owner.displayName"])
+      .leftJoinAndSelect("m.place", "place")
+      .where("m.visibility = 'friends'")
+      .andWhere("owner.status = 'active'")
+      .andWhere(isFriendOfOwnerSql("m"), { viewerId })
+      .orderBy("m.createdAt", "DESC")
+      .addOrderBy("m.id", "DESC")
+      .offset((page - 1) * limit)
+      .limit(limit)
+      .getManyAndCount();
+
+    return successResponse(res, {
+      data: {
+        items: items.map((m) => this.toSharedView(m)),
+        meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      },
+    });
+  };
+
+  // GET /memories/on-this-day?date=YYYY-MM-DD  - the user's own memories from the same
+  // month and day in earlier years. `date` is the app's local today (defaults to UTC today).
+  onThisDay = async (req: Request, res: Response): Promise<Response> => {
+    const userId = currentUserId(req);
+    const date = (req.query as unknown as OnThisDayQuery).date ?? new Date().toISOString().slice(0, 10);
+    const [year, month, day] = date.split("-").map(Number);
+
+    const items = await this.memoryModel.repo
+      .createQueryBuilder("m")
+      .leftJoinAndSelect("m.place", "place")
+      .where("m.userId = :userId", { userId })
+      .andWhere("MONTH(m.memoryDate) = :month", { month })
+      .andWhere("DAY(m.memoryDate) = :day", { day })
+      // Same month and day, so "before this date" means an earlier year.
+      .andWhere("m.memoryDate < :date", { date })
+      .orderBy("m.memoryDate", "DESC")
+      .addOrderBy("m.memoryTime", "DESC")
+      .addOrderBy("m.id", "DESC")
+      .getMany();
+
+    const tagsByMemory = await this.loadTags(items.map((m) => m.id));
+
+    return successResponse(res, {
+      data: {
+        date,
+        items: items.map((m) => ({
+          ...m,
+          tags: tagsByMemory.get(m.id) ?? [],
+          yearsAgo: year - Number(m.memoryDate.slice(0, 4)),
+        })),
+      },
+    });
+  };
+
+  // GET /users/:userId/memories  - one friend's 'friends' memories (timeline order).
+  // 404 if they aren't friends, or the user is disabled / deleted / doesn't exist.
+  // Your own id returns all your memories (same as GET /memories without filters).
+  listForUser = async (req: Request, res: Response): Promise<Response> => {
+    const viewerId = currentUserId(req);
+    const { userId } = req.params as { userId: string };
+    const { page, limit, sort } = req.query as unknown as ListUserMemoriesQuery;
+    const isSelf = userId === viewerId;
+
+    if (!isSelf) {
+      const [active, friends] = await Promise.all([
+        this.userModel.exists({ id: userId, status: "active" }),
+        this.friendshipModel.exists([
+          { requesterId: viewerId, addresseeId: userId, status: "accepted" },
+          { requesterId: userId, addresseeId: viewerId, status: "accepted" },
+        ]),
+      ]);
+      if (!active || !friends) throw new NotFoundException("User not found");
+    }
+
+    const qb = this.memoryModel.repo
+      .createQueryBuilder("m")
+      .leftJoinAndSelect("m.place", "place")
+      .where("m.userId = :userId", { userId });
+    if (!isSelf) qb.andWhere("m.visibility = 'friends'");
+    this.orderTimeline(qb, sort);
+
+    const [items, total] = await qb
+      .offset((page - 1) * limit)
+      .limit(limit)
+      .getManyAndCount();
+
+    let data: unknown[];
+    if (isSelf) {
+      const tagsByMemory = await this.loadTags(items.map((m) => m.id));
+      data = items.map((m) => ({ ...m, tags: tagsByMemory.get(m.id) ?? [] }));
+    } else {
+      data = items.map(({ isFavourite, ...m }) => m);
+    }
+
+    return successResponse(res, {
+      data: { items: data, meta: { page, limit, total, totalPages: Math.ceil(total / limit) } },
+    });
+  };
+
+  /**
+   * One memory as the viewer may see it, or 404. Includes place, live media (in sort
+   * order) and owner. The owner also gets tags and isFavourite; everyone else doesn't.
+   */
+  private loadMemoryForViewer = async (viewerId: string, memoryId: string) => {
+    const memory = await this.memoryModel.repo
+      .createQueryBuilder("m")
+      .innerJoin("m.user", "owner")
+      .addSelect(["owner.id", "owner.username", "owner.displayName"])
+      .leftJoinAndSelect("m.place", "place")
+      // Soft-deleted media are left out: TypeORM adds deleted_at IS NULL to the join.
+      .leftJoinAndSelect("m.mediaAssets", "media")
+      .where("m.id = :memoryId", { memoryId })
+      .andWhere(canReadMemorySql("m"), { viewerId })
+      .orderBy("media.sortOrder", "ASC")
+      .addOrderBy("media.createdAt", "ASC")
+      .getOne();
+    if (!memory) throw new NotFoundException("Memory not found");
+
+    if (memory.userId !== viewerId) return this.toSharedView(memory);
+
+    const { user, ...rest } = memory;
+    const tags = (await this.loadTags([memory.id])).get(memory.id) ?? [];
+    return { ...rest, owner: user, tags };
+  };
+
+  /** A memory as a non-owner sees it: `user` renamed to `owner`, isFavourite removed. */
+  private toSharedView = ({ user, isFavourite, ...memory }: Memory) => ({ ...memory, owner: user });
+
+  private setFavourite = async (req: Request, res: Response, isFavourite: boolean): Promise<Response> => {
+    const userId = currentUserId(req);
+    const { memoryId } = req.params as { memoryId: string };
+
+    await findOwnMemory(userId, memoryId);
+    await this.memoryModel.update({ id: memoryId }, { isFavourite });
+    return successResponse(res, {
+      message: isFavourite ? "Added to favourites" : "Removed from favourites",
+      data: { memoryId, isFavourite },
+    });
+  };
+
+  /**
+   * Timeline order. id is the final tie-breaker so pages never overlap or skip rows.
+   * In MySQL, NULLs sort last under DESC and first under ASC, so memories without a time
+   * come after timed ones on the same day when newest-first.
+   */
+  private orderTimeline = (qb: SelectQueryBuilder<Memory>, sort: "newest" | "oldest") => {
+    const dir = sort === "oldest" ? "ASC" : "DESC";
+    qb.orderBy("m.memoryDate", dir)
+      .addOrderBy("m.memoryTime", dir)
+      .addOrderBy("m.createdAt", dir)
+      .addOrderBy("m.id", dir);
+  };
+
+  /**
+   * Tags for many memories in one query, grouped by memory id.
+   * Tags are many-to-many, so they're loaded separately instead of being joined into a
+   * paginated query (a join would multiply rows and break the LIMIT).
+   */
+  private loadTags = async (memoryIds: string[]): Promise<Map<string, Tag[]>> => {
+    const tagsByMemory = new Map<string, Tag[]>();
+    if (!memoryIds.length) return tagsByMemory;
+
+    const tags = await this.tagModel.repo
+      .createQueryBuilder("t")
+      .innerJoin("t.memories", "tm")
+      .addSelect("tm.id")
+      .where("tm.id IN (:...ids)", { ids: memoryIds })
+      .orderBy("t.name", "ASC")
+      .getMany();
+    for (const { memories, ...tag } of tags) {
+      for (const { id } of memories) {
+        const list = tagsByMemory.get(id) ?? [];
+        list.push(tag as Tag);
+        tagsByMemory.set(id, list);
+      }
+    }
+    return tagsByMemory;
+  };
+
+  private assertPlaceExists = async (placeId: string | null | undefined) => {
+    if (!placeId) return;
+    if (!(await this.placeModel.exists({ id: placeId }))) throw new BadRequestException("Place not found");
+  };
+
+  /** Every id must be one of the user's own tags. `tagIds` must already be de-duplicated. */
+  private assertOwnTags = async (userId: string, tagIds: string[]) => {
+    if (!tagIds.length) return;
+    const found = await this.tagModel.count({ id: In(tagIds), userId });
+    if (found !== tagIds.length) throw new BadRequestException("One or more tags were not found");
+  };
 }
 
 export default new MemoryService();
