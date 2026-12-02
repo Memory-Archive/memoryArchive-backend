@@ -10,12 +10,18 @@ import * as validators from "./memory.validation";
 const router = Router();
 router.use(authentication());
 
+// Fixed paths first, so "feed" / "on-this-day" aren't read as a :memoryId.
+router.get("/feed", validation(validators.memoryFeed), memoryService.feed);
+router.get("/on-this-day", validation(validators.onThisDay), memoryService.onThisDay);
+
 router.get("/", validation(validators.listMemories), memoryService.list);
 router.post("/", validation(validators.createMemory), memoryService.create);
 router.get("/:memoryId", validation(validators.memoryIdParam), memoryService.getById);
 router.patch("/:memoryId", validation(validators.updateMemory), memoryService.update);
 router.delete("/:memoryId", validation(validators.memoryIdParam), memoryService.remove);
 router.put("/:memoryId/tags", validation(validators.setMemoryTags), memoryService.setTags);
+router.post("/:memoryId/favourite", validation(validators.memoryIdParam), memoryService.addFavourite);
+router.delete("/:memoryId/favourite", validation(validators.memoryIdParam), memoryService.removeFavourite);
 
 // Nested resources (their routers use mergeParams to read :memoryId)
 router.use("/:memoryId/media", memoryMediaRouter);
