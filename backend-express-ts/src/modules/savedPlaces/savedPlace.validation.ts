@@ -19,6 +19,7 @@ export const createSavedPlace = {
     targetDate: generalFields.date.nullish(),
     status: z.enum(SAVED_PLACE_STATUSES).default("planned"),
     isFavourite: z.boolean().default(false),
+    area: z.string().trim().min(1).max(120).nullish(),
   }),
 };
 
@@ -30,6 +31,7 @@ export const updateSavedPlace = {
       targetDate: generalFields.date.nullable(),
       status: z.enum(SAVED_PLACE_STATUSES),
       isFavourite: z.boolean(),
+      area: z.string().trim().min(1).max(120).nullable(),
     })
     .partial()
     .refine((b) => Object.keys(b).length > 0, "Provide at least one field to update"),
