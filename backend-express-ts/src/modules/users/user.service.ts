@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { Not } from "typeorm";
 import { DBService } from "../../DB/db.service";
-import { AuthSession, Friendship, User } from "../../DB/models";
+import { AuthSession, Friendship, Memory, SavedPlace, User } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
 import { ConflictException, NotFoundException, NotImplementedException, UnauthorizedException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
@@ -18,17 +18,22 @@ class UserService {
   private readonly userModel = new DBService(User);
   private readonly sessionModel = new DBService(AuthSession);
   private readonly friendshipModel = new DBService(Friendship);
+  private readonly memoryModel = new DBService(Memory);
+  private readonly savedPlaceModel = new DBService(SavedPlace);
 
   // GET /users/me
   // authentication() already loaded the active user into req.user. passwordHash is
   // `select: false` on the entity, so it was never fetched and can't leak here.
   // counts.friends: accepted friendships. counts.pendingFriendRequests: requests sent TO me
   // that I haven't answered. Both skip the other user if they're disabled or soft-deleted.
+  // counts.memories: my memories that aren't soft-deleted. counts.places: my saved places.
+  // counts.years: how many different calendar years my (non-deleted) memories fall in.
+  // All counts are computed in SQL, so the Profile screen never has to load full lists.
   getMe = async (req: Request, res: Response): Promise<Response> => {
     if (!req.user) throw new UnauthorizedException();
     const userId = req.user.id;
 
-    const [friends, pendingFriendRequests] = await Promise.all([
+    const [friends, pendingFriendRequests, memories, places, years] = await Promise.all([
       this.countFriends(userId),
       this.friendshipModel.repo
         .createQueryBuilder("f")
@@ -37,9 +42,15 @@ class UserService {
         .andWhere("f.addresseeId = :userId", { userId })
         .andWhere("other.status = 'active'")
         .getCount(),
+      // countBy skips soft-deleted rows (deleted_at IS NULL) automatically.
+      this.memoryModel.count({ userId }),
+      this.savedPlaceModel.count({ userId }),
+      this.countMemoryYears(userId),
     ]);
 
-    return successResponse(res, { data: { user: req.user, counts: { friends, pendingFriendRequests } } });
+    return successResponse(res, {
+      data: { user: req.user, counts: { friends, pendingFriendRequests, memories, places, years } },
+    });
   };
 
   // PATCH /users/me
@@ -150,7 +161,18 @@ class UserService {
       .andWhere("other.status = 'active'")
       .getCount();
 
-  private friendshipStatusFor = (row: Friendship | null, viewerId: string): ProfileFriendshipStatus => {
+  /** Number of distinct calendar years that `userId`'s non-deleted memories fall in. */
+  private countMemoryYears = async (userId: string): Promise<number> => {
+    const row = await this.memoryModel.repo
+      .createQueryBuilder("m")
+      .select("COUNT(DISTINCT YEAR(m.memoryDate))", "years")
+      // TypeORM adds `deleted_at IS NULL` itself (Memory has a @DeleteDateColumn).
+      .where("m.userId = :userId", { userId })
+      .getRawOne<{ years: string | number }>();
+    return Number(row?.years ?? 0);
+  };
+
+  private friendshipStatusFor =(row: Friendship | null, viewerId: string): ProfileFriendshipStatus => {
     if (!row) return "none";
     if (row.status === "accepted") return "friends";
     return row.requesterId === viewerId ? "request_sent" : "request_received";
