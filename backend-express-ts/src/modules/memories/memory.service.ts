@@ -7,6 +7,7 @@ import { currentUserId } from "../../middleware/authentication.middleware";
 import { BadRequestException, NotFoundException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
 import { canReadMemorySql, findOwnMemory, isFriendOfOwnerSql } from "./memory.access";
+import { deleteMemoryFromAi, indexMemoryInAi, searchMemoryIdsInAi, type SearchMemoriesQuery } from "./memory.ai";
 import type {
   CreateMemoryDTO,
   ListMemoriesQuery,
@@ -107,6 +108,9 @@ class MemoryService {
       return memory.id;
     });
 
+    // Not awaited: the user's response never waits for the AI service.
+    void indexMemoryInAi(memoryId);
+
     const memory = await this.loadMemoryForViewer(userId, memoryId);
     return successResponse(res, { status: 201, message: "Memory created", data: { memory } });
   };
@@ -130,6 +134,7 @@ class MemoryService {
     await findOwnMemory(userId, memoryId);
     await this.assertPlaceExists(changes.placeId);
     await this.memoryModel.update({ id: memoryId }, changes);
+    void indexMemoryInAi(memoryId);
 
     const memory = await this.loadMemoryForViewer(userId, memoryId);
     return successResponse(res, { message: "Memory updated", data: { memory } });
@@ -142,6 +147,7 @@ class MemoryService {
 
     await findOwnMemory(userId, memoryId);
     await this.memoryModel.softDelete({ id: memoryId });
+    void deleteMemoryFromAi(memoryId);
     return successResponse(res, { message: "Memory deleted" });
   };
 
@@ -163,6 +169,7 @@ class MemoryService {
         currentIds.filter((id) => !uniqueTagIds.includes(id)),
       );
     });
+    void indexMemoryInAi(memoryId);
 
     const memory = await this.loadMemoryForViewer(userId, memoryId);
     return successResponse(res, { message: "Tags updated", data: { memory } });
@@ -172,6 +179,35 @@ class MemoryService {
   // DELETE /memories/:memoryId/favourite  - unstar it.
   addFavourite = async (req: Request, res: Response): Promise<Response> => this.setFavourite(req, res, true);
   removeFavourite = async (req: Request, res: Response): Promise<Response> => this.setFavourite(req, res, false);
+
+  // GET /memories/search?q=...  - the user's OWN memories ranked by meaning (AI service).
+  // The AI returns memory ids, best first. They are re-checked here (owner, not deleted)
+  // and returned in the AI's order, in the same shape as GET /memories items.
+  // 503 if the AI service is down (the app can fall back to GET /memories?q=...).
+  search = async (req: Request, res: Response): Promise<Response> => {
+    const userId = currentUserId(req);
+    const { q, from, to, limit } = req.query as unknown as SearchMemoriesQuery;
+
+    const hits = await searchMemoryIdsInAi({ userId, query: q, from, to, limit });
+    const ids = hits.map((h) => h.memory_id);
+    if (!ids.length) return successResponse(res, { data: { items: [] } });
+
+    // MySQL has the final say: only the user's own, non-deleted memories.
+    const found = await this.memoryModel.repo
+      .createQueryBuilder("m")
+      .leftJoinAndSelect("m.place", "place")
+      .where("m.id IN (:...ids)", { ids })
+      .andWhere("m.userId = :userId", { userId })
+      .getMany();
+
+    const byId = new Map(found.map((m) => [m.id, m]));
+    const items = ids.map((id) => byId.get(id)).filter((m): m is Memory => m !== undefined);
+    const tagsByMemory = await this.loadTags(items.map((m) => m.id));
+
+    return successResponse(res, {
+      data: { items: items.map((m) => ({ ...m, tags: tagsByMemory.get(m.id) ?? [] })) },
+    });
+  };
 
   // GET /memories/feed  - friends' memories with visibility = 'friends', newest first.
   // Each item has `owner` (id, username, displayName). No isFavourite, no tags.
