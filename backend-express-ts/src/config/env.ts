@@ -25,7 +25,28 @@ export const env = {
   JWT_REFRESH_EXPIRES_IN: process.env.JWT_REFRESH_EXPIRES_IN || "7d",
 
   CORS_ORIGIN: required("CORS_ORIGIN"),
+
+  // Outgoing email (password reset). Gmail: SMTP_USER is the Gmail address and SMTP_PASS
+  // is a 16-character App Password (Google Account -> Security -> App passwords), never
+  // the account's real password. Leave SMTP_USER empty in development to print emails
+  // to the console instead of sending them.
+  SMTP_HOST: process.env.SMTP_HOST || "smtp.gmail.com",
+  SMTP_PORT: Number(process.env.SMTP_PORT || 465),
+  SMTP_USER: process.env.SMTP_USER ?? "",
+  // Google shows App Passwords in groups ("abcd efgh ijkl mnop"); the spaces aren't part of it.
+  SMTP_PASS: (process.env.SMTP_PASS ?? "").replace(/\s+/g, ""),
+  // Shown as the sender; Gmail only allows the SMTP_USER address (or a verified alias).
+  MAIL_FROM: process.env.MAIL_FROM || process.env.SMTP_USER || "",
+
+  // Page/deep link that opens the app's "choose a new password" screen.
+  // The email links to `${PASSWORD_RESET_URL}?token=<token>`.
+  // Has a default so existing .env files keep working after this was added.
+  PASSWORD_RESET_URL: process.env.PASSWORD_RESET_URL || "http://localhost:3000/reset-password",
 } as const;
+
+if (env.NODE_ENV === "production" && (!env.SMTP_USER || !env.SMTP_PASS)) {
+  throw new Error("SMTP_USER and SMTP_PASS are required in production (password reset emails)");
+}
 
 if (env.JWT_ACCESS_SECRET.length < 32) {
   throw new Error("JWT_ACCESS_SECRET must be at least 32 characters");

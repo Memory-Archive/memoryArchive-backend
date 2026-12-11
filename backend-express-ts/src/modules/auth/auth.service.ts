@@ -1,11 +1,14 @@
 import type { Request, Response } from "express";
 import { IsNull } from "typeorm";
+import { env } from "../../config/env";
+import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
 import { AuthSession, PasswordResetToken, User } from "../../DB/models";
+import { sendMail, type MailMessage } from "../../utils/email/mailer";
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
-  NotImplementedException,
   UnauthorizedException,
 } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
@@ -17,7 +20,7 @@ import {
   hashToken,
   signAccessToken,
 } from "../../utils/security/token";
-import type { LoginDTO, RefreshTokenDTO, SignupDTO } from "./auth.validation";
+import type { ForgotPasswordDTO, LoginDTO, RefreshTokenDTO, ResetPasswordDTO, SignupDTO } from "./auth.validation";
 
 class AuthService {
   private readonly userModel = new DBService(User);
@@ -168,16 +171,101 @@ class AuthService {
   };
 
   // POST /auth/forgot-password
-  // Always respond 200 (don't leak which emails exist). Create a PasswordResetToken (hashed) and email it.
+  // Always the same 200 response, whether or not the email belongs to an account,
+  // so this endpoint can't be used to find out who is registered.
+  // For an active account: cancel any earlier unused links, store the SHA-256 hash of a new
+  // random token (valid 30 min, single use), and email the raw token as a link.
+  // The email is sent without awaiting it, so the response time is the same for
+  // known and unknown emails; a send failure is only logged.
   forgotPassword = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const { email } = req.body as ForgotPasswordDTO;
+    const response = () =>
+      successResponse(res, { message: "If an account exists for this email, a reset link has been sent" });
+
+    // Soft-deleted users are excluded by default; disabled ones are skipped below.
+    const user = await this.userModel.findOne({
+      where: { email },
+      select: { id: true, email: true, displayName: true, username: true, status: true },
+    });
+    if (!user || user.status !== "active") return response();
+
+    const token = generateRefreshToken(); // 256 random bits, URL-safe
+    const now = new Date();
+
+    await AppDataSource.transaction(async (manager) => {
+      // Only the newest link works: requesting again invalidates older ones.
+      await manager.update(PasswordResetToken, { userId: user.id, usedAt: IsNull() }, { usedAt: now });
+      await manager.insert(PasswordResetToken, {
+        userId: user.id,
+        tokenHash: hashToken(token),
+        expiresAt: new Date(now.getTime() + RESET_TOKEN_TTL_MINUTES * 60 * 1000),
+      });
+    });
+
+    void sendMail(this.resetEmail(user.email, user.displayName ?? user.username, token)).catch((err: unknown) =>
+      console.error("Failed to send password reset email:", err),
+    );
+
+    return response();
   };
 
   // POST /auth/reset-password
-  // Find an unused, unexpired token by hash; update password; set usedAt; revoke all user sessions.
+  // Look the token up by hash. It must be unused and unexpired, and the account still active.
+  // In one transaction: claim the token (usedAt NULL -> now, so two concurrent requests
+  // can't both use it), set the new password, and revoke every session of the user, so
+  // anyone logged in with the old password is signed out everywhere.
   resetPassword = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const { token, password } = req.body as ResetPasswordDTO;
+    const invalid = () => new BadRequestException("This reset link is invalid or has expired");
+
+    const resetToken = await this.resetTokenModel.findOneBy({ tokenHash: hashToken(token) });
+    if (!resetToken || resetToken.usedAt || resetToken.expiresAt <= new Date()) throw invalid();
+
+    const user = await this.userModel.findOneBy({ id: resetToken.userId });
+    if (!user || user.status !== "active") throw invalid();
+
+    // Hash outside the transaction: scrypt is slow and shouldn't hold row locks.
+    const passwordHash = await hashPassword(password);
+
+    await AppDataSource.transaction(async (manager) => {
+      const now = new Date();
+      const claimed = await manager.update(
+        PasswordResetToken,
+        { id: resetToken.id, usedAt: IsNull() },
+        { usedAt: now },
+      );
+      if (!claimed.affected) throw invalid();
+
+      await manager.update(User, { id: user.id }, { passwordHash });
+      await manager.update(AuthSession, { userId: user.id, revokedAt: IsNull() }, { revokedAt: now });
+    });
+
+    return successResponse(res, { message: "Password has been reset. Please log in with your new password" });
+  };
+
+  private resetEmail = (to: string, name: string, token: string): MailMessage => {
+    const link = `${env.PASSWORD_RESET_URL}?token=${encodeURIComponent(token)}`;
+    const safeName = escapeHtml(name);
+    return {
+      to,
+      subject: "Reset your Dawenha password",
+      text:
+        `Hi ${name},\n\n` +
+        `Someone asked to reset the password for your Dawenha account.\n` +
+        `Open this link within ${RESET_TOKEN_TTL_MINUTES} minutes to choose a new password:\n\n${link}\n\n` +
+        `If it wasn't you, ignore this email; your password won't change.`,
+      html:
+        `<p>Hi ${safeName},</p>` +
+        `<p>Someone asked to reset the password for your Dawenha account.</p>` +
+        `<p><a href="${escapeHtml(link)}">Choose a new password</a> (valid for ${RESET_TOKEN_TTL_MINUTES} minutes).</p>` +
+        `<p>If it wasn't you, ignore this email; your password won't change.</p>`,
+    };
   };
 }
+
+const RESET_TOKEN_TTL_MINUTES = 30;
+
+const escapeHtml = (s: string): string =>
+  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 export default new AuthService();
