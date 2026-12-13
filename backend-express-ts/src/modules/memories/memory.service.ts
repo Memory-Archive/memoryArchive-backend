@@ -66,9 +66,11 @@ class MemoryService {
     if (tagId) {
       qb.andWhere("EXISTS (SELECT 1 FROM memory_tags mt WHERE mt.memory_id = m.id AND mt.tag_id = :tagId)", { tagId });
     }
-    // Uses the memories_search_idx FULLTEXT index.
-    if (q) qb.andWhere("MATCH(m.title, m.description) AGAINST (:q IN NATURAL LANGUAGE MODE)", { q });
-
+    // Search title and description with LIKE, escaping % and _.
+if (q) {
+  const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+  qb.andWhere("(m.title LIKE :like OR m.description LIKE :like)", { like });
+}
     this.orderTimeline(qb, sort);
 
     // offset/limit (plain SQL LIMIT) is safe because the only join is many-to-one,

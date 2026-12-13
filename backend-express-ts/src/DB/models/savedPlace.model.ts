@@ -12,6 +12,7 @@ import {
 import type { SavedPlaceStatus } from "../../common/enums";
 import { User } from "./user.model";
 import { Place } from "./place.model";
+import { MediaAsset } from "./mediaAsset.model";
 
 /** A user's "want to go" / "been there" bookmark for a place. */
 @Entity({ name: "saved_places" })
@@ -39,6 +40,14 @@ export class SavedPlace {
   @Column({ name: "is_favourite", type: "boolean", default: false })
   isFavourite!: boolean;
 
+  /** Free-text neighbourhood / district, e.g. "Zamalek". */
+  @Column({ type: "varchar", length: 120, nullable: true })
+  area!: string | null;
+
+  /** Photo shown on the place card. Cleared by the DB if that photo is deleted. */
+  @Column({ name: "cover_media_id", type: "char", length: 36, nullable: true })
+  coverMediaId!: string | null;
+
   @CreateDateColumn({ name: "created_at", type: "datetime" })
   createdAt!: Date;
 
@@ -52,4 +61,8 @@ export class SavedPlace {
   @ManyToOne(() => Place, { onDelete: "RESTRICT" })
   @JoinColumn({ name: "place_id" })
   place!: Relation<Place>;
+
+  @ManyToOne(() => MediaAsset, { onDelete: "SET NULL", nullable: true })
+  @JoinColumn({ name: "cover_media_id" })
+  coverMedia!: Relation<MediaAsset> | null;
 }
