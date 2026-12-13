@@ -5,6 +5,7 @@ import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
 import { AuthSession, PasswordResetToken, User } from "../../DB/models";
 import { sendMail, type MailMessage } from "../../utils/email/mailer";
+import { passwordResetEmail } from "../../utils/email/templates/passwordReset";
 import {
   BadRequestException,
   ConflictException,
@@ -243,29 +244,15 @@ class AuthService {
     return successResponse(res, { message: "Password has been reset. Please log in with your new password" });
   };
 
-  private resetEmail = (to: string, name: string, token: string): MailMessage => {
-    const link = `${env.PASSWORD_RESET_URL}?token=${encodeURIComponent(token)}`;
-    const safeName = escapeHtml(name);
-    return {
+  private resetEmail = (to: string, name: string, token: string): MailMessage =>
+    passwordResetEmail({
       to,
-      subject: "Reset your Dawenha password",
-      text:
-        `Hi ${name},\n\n` +
-        `Someone asked to reset the password for your Dawenha account.\n` +
-        `Open this link within ${RESET_TOKEN_TTL_MINUTES} minutes to choose a new password:\n\n${link}\n\n` +
-        `If it wasn't you, ignore this email; your password won't change.`,
-      html:
-        `<p>Hi ${safeName},</p>` +
-        `<p>Someone asked to reset the password for your Dawenha account.</p>` +
-        `<p><a href="${escapeHtml(link)}">Choose a new password</a> (valid for ${RESET_TOKEN_TTL_MINUTES} minutes).</p>` +
-        `<p>If it wasn't you, ignore this email; your password won't change.</p>`,
-    };
-  };
+      name,
+      link: `${env.PASSWORD_RESET_URL}?token=${encodeURIComponent(token)}`,
+      ttlMinutes: RESET_TOKEN_TTL_MINUTES,
+    });
 }
 
 const RESET_TOKEN_TTL_MINUTES = 30;
-
-const escapeHtml = (s: string): string =>
-  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 export default new AuthService();
