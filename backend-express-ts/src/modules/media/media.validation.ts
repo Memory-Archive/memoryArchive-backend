@@ -1,27 +1,19 @@
 import { z } from "zod";
-import { MEDIA_TYPES } from "../../common/enums";
 import { generalFields, idParams } from "../../common/validation";
 
 /**
- * Upload metadata. If you upload through the API (e.g. multer), most of these
- * fields come from the file itself and only caption/sortOrder/isCover come from the body.
- * If clients upload directly to storage (presigned URL), they send this after the upload.
+ * POST /memories/:memoryId/media is multipart/form-data: one image in the "photo" field,
+ * plus optional text fields. Multipart values are always strings, so isCover is "true" / "false".
+ * Everything else (type, size, checksum, storage path) comes from the file itself.
+ * Runs after multer, so req.body is filled; params are checked before the upload.
  */
 export const createMedia = {
-  params: idParams("memoryId"),
   body: z.object({
-    storageKey: z.string().trim().min(1).max(255),
-    originalFilename: z.string().trim().max(255).nullish(),
-    mediaType: z.enum(MEDIA_TYPES),
-    mimeType: z.string().trim().min(1).max(100),
-    fileSizeBytes: z.number().int().positive(),
-    widthPx: z.number().int().positive().nullish(),
-    heightPx: z.number().int().positive().nullish(),
-    durationSeconds: z.number().min(0).max(999999.99).nullish(),
-    checksumSha256: z.string().regex(/^[a-f0-9]{64}$/i).nullish(),
-    caption: z.string().trim().max(500).nullish(),
-    sortOrder: z.number().int().default(0),
-    isCover: z.boolean().default(false),
+    caption: z.string().trim().max(500).optional(),
+    isCover: z
+      .enum(["true", "false"])
+      .optional()
+      .transform((v) => v === "true"),
   }),
 };
 

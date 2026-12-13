@@ -1,14 +1,15 @@
+import { createHash } from "node:crypto";
 import type { Request, Response } from "express";
 import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
-import { MediaAsset } from "../../DB/models";
+import { MediaAsset, Memory } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
 import { BadRequestException, NotFoundException, NotImplementedException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
-import { deleteUpload, resolveUploadPath } from "../../utils/upload/imageUpload";
+import { deleteUpload, requireImage, resolveUploadPath, saveUpload } from "../../utils/upload/imageUpload";
 import { canReadMemorySql, findOwnMemory, findReadableMemory } from "../memories/memory.access";
 import { MEDIA_ORDER, baseUrl, loadCoverUrls, loadMemoryMedia, toMediaResponse } from "./media.view";
-import type { ReorderMediaDTO } from "./media.validation";
+import type { CreateMediaDTO, ReorderMediaDTO } from "./media.validation";
 
 class MediaService {
   private readonly mediaModel = new DBService(MediaAsset);
@@ -55,10 +56,69 @@ class MediaService {
     });
   };
 
-  // POST /memories/:memoryId/media  (memory owner only) - photo upload is DAW-33.
-  // If isCover: in a transaction, unset the current cover first (unique live_cover index).
+  // POST /memories/:memoryId/media   (memory owner only; 404 for anyone else)
+  // multipart/form-data: one image in the "photo" field, JPEG / PNG / WebP / HEIC (checked by
+  // file signature), max 10 MB. Optional text fields: caption, isCover ("true" / "false").
+  // The photo goes to the end of the memory's order. It becomes the cover if isCover is
+  // "true" or the memory has no cover yet (so the first photo is always the cover).
   create = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { memoryId } = req.params as { memoryId: string };
+    const { caption, isCover } = req.body as CreateMediaDTO;
+
+    await findOwnMemory(userId, memoryId);
+    const image = requireImage(req.file, "photo");
+    const file = req.file!;
+    const storageKey = await saveUpload(file.buffer, "memories", image.ext);
+
+    let mediaId: string;
+    try {
+      mediaId = await AppDataSource.transaction(async (manager) => {
+        // Locking the memory row serialises uploads to the same memory, so two at once
+        // can't both take the next sortOrder or both become the cover.
+        const memory = await manager.findOne(Memory, {
+          select: { id: true },
+          where: { id: memoryId, userId },
+          lock: { mode: "pessimistic_write" },
+        });
+        if (!memory) throw new NotFoundException("Memory not found");
+
+        const current = await manager.find(MediaAsset, {
+          select: { id: true, sortOrder: true, isCover: true },
+          where: { memoryId },
+        });
+        const makeCover = isCover || !current.some((m) => m.isCover);
+        if (makeCover) await manager.update(MediaAsset, { memoryId, isCover: true }, { isCover: false });
+
+        const media = await manager.save(
+          manager.create(MediaAsset, {
+            memoryId,
+            userId,
+            storageKey,
+            originalFilename: file.originalname ? file.originalname.slice(0, 255) : null,
+            mediaType: "photo",
+            mimeType: image.mimeType,
+            fileSizeBytes: file.size,
+            checksumSha256: createHash("sha256").update(file.buffer).digest("hex"),
+            caption: caption || null,
+            sortOrder: current.length ? Math.max(...current.map((m) => m.sortOrder)) + 1 : 0,
+            isCover: makeCover,
+          }),
+        );
+        return media.id;
+      });
+    } catch (err) {
+      // Nothing points at the file if the row wasn't saved.
+      await deleteUpload(storageKey);
+      throw err;
+    }
+
+    const view = await this.memoryMediaView(req, memoryId);
+    return successResponse(res, {
+      status: 201,
+      message: "Photo uploaded",
+      data: { media: view.items.find((m) => m.id === mediaId), ...view },
+    });
   };
 
   // PATCH /memories/:memoryId/media/order  (owner only)
