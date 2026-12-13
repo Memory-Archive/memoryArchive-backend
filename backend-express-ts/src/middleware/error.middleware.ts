@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { MulterError } from "multer";
 import { QueryFailedError } from "typeorm";
 import { env } from "../config/env";
 import { AppError } from "../utils/errors/app.error";
@@ -21,6 +22,15 @@ export const globalErrorHandler = (err: unknown, _req: Request, res: Response, _
 
   if (err instanceof AppError) {
     return res.status(err.statusCode).json({ message: err.message, details: err.details });
+  }
+
+  // File upload problems (multer): too big, wrong form field, more than one file.
+  if (err instanceof MulterError) {
+    if (err.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({ message: "File is too large (max 10 MB)" });
+    }
+    const message = err.code === "LIMIT_UNEXPECTED_FILE" ? `Unexpected file field "${err.field}"` : err.message;
+    return res.status(400).json({ message });
   }
 
   if (err instanceof QueryFailedError) {

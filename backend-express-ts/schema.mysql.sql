@@ -245,6 +245,7 @@ CREATE TABLE saved_places (
   is_favourite TINYINT(1)    NOT NULL DEFAULT 0,
   area        VARCHAR(120)  NULL,
   cover_media_id CHAR(36)   NULL,
+  cover_path  VARCHAR(255)  NULL,
   created_at  DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at  DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),

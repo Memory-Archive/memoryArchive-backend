@@ -44,9 +44,16 @@ export class SavedPlace {
   @Column({ type: "varchar", length: 120, nullable: true })
   area!: string | null;
 
-  /** Photo shown on the place card. Cleared by the DB if that photo is deleted. */
+  /** A memory photo chosen as the card photo. Cleared by the DB if that photo is deleted. */
   @Column({ name: "cover_media_id", type: "char", length: 36, nullable: true })
   coverMediaId!: string | null;
+
+  /**
+   * Cover photo uploaded for this saved place (PUT /saved-places/:id/cover), relative to
+   * the uploads folder, e.g. "saved-places/<uuid>.jpg". Never sent to clients: they get `coverUrl`.
+   */
+  @Column({ name: "cover_path", type: "varchar", length: 255, nullable: true })
+  coverPath!: string | null;
 
   @CreateDateColumn({ name: "created_at", type: "datetime" })
   createdAt!: Date;
