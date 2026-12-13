@@ -245,13 +245,17 @@ CREATE TABLE saved_places (
   target_date DATE          NULL,
   status      VARCHAR(20)   NOT NULL DEFAULT 'planned',
   is_favourite TINYINT(1)    NOT NULL DEFAULT 0,
+  area        VARCHAR(120)  NULL,
+  cover_media_id CHAR(36)   NULL,
   created_at  DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at  DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY saved_places_user_place_key (user_id, place_id),
   KEY saved_places_place_idx (place_id),
+  KEY saved_places_cover_idx (cover_media_id),
   CONSTRAINT saved_places_user_fk  FOREIGN KEY (user_id)  REFERENCES users (id)  ON DELETE CASCADE,
   CONSTRAINT saved_places_place_fk FOREIGN KEY (place_id) REFERENCES places (id) ON DELETE RESTRICT,
+  CONSTRAINT saved_places_cover_fk FOREIGN KEY (cover_media_id) REFERENCES media_assets (id) ON DELETE SET NULL,
   CONSTRAINT saved_places_status_chk CHECK (status IN ('planned', 'visited'))
 );
 

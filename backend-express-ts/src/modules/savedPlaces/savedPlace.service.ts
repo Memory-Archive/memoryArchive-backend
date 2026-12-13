@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import type { FindOptionsWhere } from "typeorm";
 import { DBService } from "../../DB/db.service";
-import { Place, SavedPlace } from "../../DB/models";
+import { Memory, Place, SavedPlace } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
 import { ConflictException, NotFoundException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
@@ -15,6 +15,7 @@ import type { CreateSavedPlaceDTO, ListSavedPlacesQuery, UpdateSavedPlaceDTO } f
 class SavedPlaceService {
   private readonly savedPlaceModel = new DBService(SavedPlace);
   private readonly placeModel = new DBService(Place);
+  private readonly memoryModel = new DBService(Memory);
 
   // GET /saved-places
   // Current user's saved places with the `place` relation, newest first.
@@ -32,7 +33,11 @@ class SavedPlaceService {
       { page, limit },
     );
 
-    return successResponse(res, { data: result });
+    // One grouped query for the whole page, not one per saved place.
+    const firstVisits = await this.firstVisitsByPlace(userId, result.items.map((sp) => sp.placeId));
+    const items = result.items.map((sp) => this.withFirstVisit(sp, firstVisits));
+
+    return successResponse(res, { data: { ...result, items } });
   };
 
   // POST /saved-places
@@ -40,7 +45,7 @@ class SavedPlaceService {
   // The saved_places_user_place_key unique index still guards races; ER_DUP_ENTRY becomes a 409 globally.
   create = async (req: Request, res: Response): Promise<Response> => {
     const userId = currentUserId(req);
-    const { placeId, notes, targetDate, status, isFavourite } = req.body as CreateSavedPlaceDTO;
+    const { placeId, notes, targetDate, status, isFavourite, area } = req.body as CreateSavedPlaceDTO;
 
     const placeExists = await this.placeModel.exists({ id: placeId });
     if (!placeExists) throw new NotFoundException("Place not found");
@@ -55,10 +60,11 @@ class SavedPlaceService {
       targetDate: targetDate ?? null,
       status,
       isFavourite,
+      area: area ?? null,
     });
 
     // Re-read so the response has the `place` relation and the stored defaults.
-    const savedPlace = await this.findOwned(id, userId);
+    const savedPlace = await this.findOwnedWithFirstVisit(id, userId);
     return successResponse(res, { status: 201, message: "Place saved", data: { savedPlace } });
   };
 
@@ -66,16 +72,16 @@ class SavedPlaceService {
   getById = async (req: Request, res: Response): Promise<Response> => {
     const { savedPlaceId } = req.params as { savedPlaceId: string };
 
-    const savedPlace = await this.findOwned(savedPlaceId, currentUserId(req));
+    const savedPlace = await this.findOwnedWithFirstVisit(savedPlaceId, currentUserId(req));
     if (!savedPlace) throw new NotFoundException("Saved place not found");
 
     return successResponse(res, { data: { savedPlace } });
   };
 
   // PATCH /saved-places/:savedPlaceId
-  // Partial update of notes / targetDate / status / isFavourite. placeId can't change here:
+  // Partial update of notes / targetDate / status / isFavourite / area. placeId can't change here:
   // the validation schema strips it, so moving a saved place means delete + create.
-  // Sending null for notes or targetDate clears it; omitting a field leaves it unchanged.
+  // Sending null for notes, targetDate or area clears it; omitting a field leaves it unchanged.
   update = async (req: Request, res: Response): Promise<Response> => {
     const userId = currentUserId(req);
     const { savedPlaceId } = req.params as { savedPlaceId: string };
@@ -85,7 +91,7 @@ class SavedPlaceService {
     if (affected === 0) throw new NotFoundException("Saved place not found");
 
     // Re-read so the response has the stored values, including the new updatedAt.
-    const savedPlace = await this.findOwned(savedPlaceId, userId);
+    const savedPlace = await this.findOwnedWithFirstVisit(savedPlaceId, userId);
     return successResponse(res, { message: "Saved place updated", data: { savedPlace } });
   };
 
@@ -103,6 +109,41 @@ class SavedPlaceService {
   /** One of the caller's saved places with its `place`, or null if it isn't theirs. */
   private findOwned = (id: string, userId: string) =>
     this.savedPlaceModel.findOne({ where: { id, userId }, relations: { place: true } });
+
+  /** findOwned + `firstVisit`, or null if it isn't theirs. */
+  private findOwnedWithFirstVisit = async (id: string, userId: string) => {
+    const savedPlace = await this.findOwned(id, userId);
+    if (!savedPlace) return null;
+    const firstVisits = await this.firstVisitsByPlace(userId, [savedPlace.placeId]);
+    return this.withFirstVisit(savedPlace, firstVisits);
+  };
+
+  /**
+   * placeId -> "YYYY-MM-DD" of the caller's earliest non-deleted memory at that place.
+   * Only the caller's own memories count, so a friend's memory there never shows up.
+   * Places with no memories are simply missing from the map.
+   */
+  private firstVisitsByPlace = async (userId: string, placeIds: string[]): Promise<Map<string, string>> => {
+    if (placeIds.length === 0) return new Map();
+
+    const rows = await this.memoryModel.repo
+      .createQueryBuilder("m")
+      .select("m.placeId", "placeId")
+      // Formatted in SQL so the driver returns a plain date string, not a UTC Date object.
+      .addSelect("DATE_FORMAT(MIN(m.memoryDate), '%Y-%m-%d')", "firstVisit")
+      .where("m.userId = :userId", { userId })
+      .andWhere("m.placeId IN (:...placeIds)", { placeIds })
+      // Soft-deleted memories are excluded by TypeORM (Memory has a @DeleteDateColumn).
+      .groupBy("m.placeId")
+      .getRawMany<{ placeId: string; firstVisit: string }>();
+
+    return new Map(rows.map((r) => [r.placeId, r.firstVisit]));
+  };
+
+  private withFirstVisit = (savedPlace: SavedPlace, firstVisits: Map<string, string>) => ({
+    ...savedPlace,
+    firstVisit: firstVisits.get(savedPlace.placeId) ?? null,
+  });
 }
 
 export default new SavedPlaceService();
