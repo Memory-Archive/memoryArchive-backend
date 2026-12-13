@@ -367,7 +367,7 @@ CREATE TABLE media_comparisons (
   CONSTRAINT media_comparisons_left_fk  FOREIGN KEY (left_media_asset_id)  REFERENCES media_assets (id) ON DELETE CASCADE,
   CONSTRAINT media_comparisons_right_fk FOREIGN KEY (right_media_asset_id) REFERENCES media_assets (id) ON DELETE CASCADE
 );
-
+/*
 DELIMITER $$
 
 CREATE TRIGGER friendships_not_self_ins BEFORE INSERT ON friendships
@@ -442,3 +442,4 @@ BEGIN
 END$$
 
 DELIMITER ;
+*/
