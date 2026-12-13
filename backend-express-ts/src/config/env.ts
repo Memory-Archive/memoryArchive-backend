@@ -24,7 +24,14 @@ export const env = {
   // Refresh tokens are opaque random strings (hashed in auth_sessions), so no signing secret is needed.
   JWT_REFRESH_EXPIRES_IN: process.env.JWT_REFRESH_EXPIRES_IN || "7d",
 
-  CORS_ORIGIN: required("CORS_ORIGIN"),
+  // Comma-separated list of browser origins allowed to call the API,
+  // e.g. "http://localhost:8080,https://dawenha.app". In development any
+  // http://localhost:<port> or http://127.0.0.1:<port> is also allowed,
+  // because Flutter web picks a new port on each run unless --web-port is set.
+  CORS_ORIGINS: required("CORS_ORIGIN")
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean),
 } as const;
 
 if (env.JWT_ACCESS_SECRET.length < 32) {

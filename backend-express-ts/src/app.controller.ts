@@ -1,6 +1,6 @@
 import express, { type Express } from "express";
 import helmet from "helmet";
-import cors from "cors";
+import cors, { type CorsOptions } from "cors";
 import { env } from "./config/env";
 import { connectDB } from "./DB/DBconnection";
 import { globalErrorHandler, notFoundHandler } from "./middleware/error.middleware";
@@ -21,11 +21,24 @@ import recommendationRouter from "./modules/recommendations/recommendation.contr
 import mediaComparisonRouter from "./modules/mediaComparisons/mediaComparison.controller";
 import friendRouter from "./modules/friends/friend.controller";
 
+const LOCAL_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+
+const corsOptions: CorsOptions = {
+  origin: (origin, callback) => {
+    // Requests with no Origin header (curl, Postman, mobile apps) are not CORS requests.
+    if (!origin) return callback(null, true);
+    const allowed =
+      env.CORS_ORIGINS.includes(origin) ||
+      (env.NODE_ENV === "development" && LOCAL_ORIGIN.test(origin));
+    callback(null, allowed);
+  },
+};
+
 export const createApp = (): Express => {
   const app = express();
 
   app.use(helmet());
-  app.use(cors({ origin: env.CORS_ORIGIN }));
+  app.use(cors(corsOptions));
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/health", (_req, res) => {

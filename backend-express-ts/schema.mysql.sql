@@ -103,9 +103,7 @@ CREATE TABLE memories (
   deleted_at         DATETIME     NULL,
   PRIMARY KEY (id),
   KEY memories_owner_date_idx (user_id, memory_date DESC),
-  KEY memories_on_this_day_idx (user_id, (MONTH(memory_date)), (DAY(memory_date))),
   KEY memories_place_idx (place_id),
-  FULLTEXT KEY memories_search_idx (title, description),
   CONSTRAINT memories_user_fk  FOREIGN KEY (user_id)  REFERENCES users (id)  ON DELETE CASCADE,
   CONSTRAINT memories_place_fk FOREIGN KEY (place_id) REFERENCES places (id) ON DELETE SET NULL,
   CONSTRAINT memories_title_len CHECK (CHAR_LENGTH(title) BETWEEN 1 AND 200),
@@ -245,13 +243,17 @@ CREATE TABLE saved_places (
   target_date DATE          NULL,
   status      VARCHAR(20)   NOT NULL DEFAULT 'planned',
   is_favourite TINYINT(1)    NOT NULL DEFAULT 0,
+  area        VARCHAR(120)  NULL,
+  cover_media_id CHAR(36)   NULL,
   created_at  DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at  DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY saved_places_user_place_key (user_id, place_id),
   KEY saved_places_place_idx (place_id),
+  KEY saved_places_cover_idx (cover_media_id),
   CONSTRAINT saved_places_user_fk  FOREIGN KEY (user_id)  REFERENCES users (id)  ON DELETE CASCADE,
   CONSTRAINT saved_places_place_fk FOREIGN KEY (place_id) REFERENCES places (id) ON DELETE RESTRICT,
+  CONSTRAINT saved_places_cover_fk FOREIGN KEY (cover_media_id) REFERENCES media_assets (id) ON DELETE SET NULL,
   CONSTRAINT saved_places_status_chk CHECK (status IN ('planned', 'visited'))
 );
 
@@ -363,7 +365,7 @@ CREATE TABLE media_comparisons (
   CONSTRAINT media_comparisons_left_fk  FOREIGN KEY (left_media_asset_id)  REFERENCES media_assets (id) ON DELETE CASCADE,
   CONSTRAINT media_comparisons_right_fk FOREIGN KEY (right_media_asset_id) REFERENCES media_assets (id) ON DELETE CASCADE
 );
-
+/*
 DELIMITER $$
 
 CREATE TRIGGER friendships_not_self_ins BEFORE INSERT ON friendships
@@ -438,3 +440,4 @@ BEGIN
 END$$
 
 DELIMITER ;
+*/
