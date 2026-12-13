@@ -47,8 +47,10 @@ export const env = {
 
   // Page/deep link that opens the app's "choose a new password" screen.
   // The email links to `${PASSWORD_RESET_URL}?token=<token>`.
+  // The default is the Flutter web app in development (same origin as CORS_ORIGIN
+  // in .env.example). Flutter web uses hash URLs, so the route comes after "/#".
   // Has a default so existing .env files keep working after this was added.
-  PASSWORD_RESET_URL: process.env.PASSWORD_RESET_URL || "http://localhost:3000/reset-password",
+  PASSWORD_RESET_URL: process.env.PASSWORD_RESET_URL || "http://localhost:8080/#/reset-password",
 } as const;
 
 if (env.NODE_ENV === "production" && (!env.SMTP_USER || !env.SMTP_PASS)) {
