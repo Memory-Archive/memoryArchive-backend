@@ -14,6 +14,8 @@ memoryMediaRouter.patch("/order", validation(validators.reorderMedia), mediaServ
 const router = Router();
 router.use(authentication());
 
+// The file itself. uploads/ is never served as a static folder; this route is the only way in.
+router.get("/:mediaId/file", validation(validators.mediaIdParam), mediaService.serveFile);
 router.patch("/:mediaId", validation(validators.updateMedia), mediaService.update);
 router.put("/:mediaId/cover", validation(validators.mediaIdParam), mediaService.setCover);
 router.delete("/:mediaId", validation(validators.mediaIdParam), mediaService.remove);

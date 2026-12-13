@@ -6,6 +6,7 @@ import { Friendship, Memory, Place, Tag, User } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
 import { BadRequestException, NotFoundException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
+import { baseUrl, loadCoverUrls, toMediaResponse } from "../media/media.view";
 import { canReadMemorySql, findOwnMemory, isFriendOfOwnerSql } from "./memory.access";
 import type {
   CreateMemoryDTO,
@@ -80,11 +81,12 @@ if (q) {
       .limit(limit)
       .getManyAndCount();
 
-    const tagsByMemory = await this.loadTags(items.map((m) => m.id));
+    const ids = items.map((m) => m.id);
+    const [tagsByMemory, covers] = await Promise.all([this.loadTags(ids), loadCoverUrls(baseUrl(req), ids)]);
 
     return successResponse(res, {
       data: {
-        items: items.map((m) => ({ ...m, tags: tagsByMemory.get(m.id) ?? [] })),
+        items: items.map((m) => ({ ...m, coverUrl: covers.get(m.id) ?? null, tags: tagsByMemory.get(m.id) ?? [] })),
         meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
       },
     });
@@ -109,7 +111,7 @@ if (q) {
       return memory.id;
     });
 
-    const memory = await this.loadMemoryForViewer(userId, memoryId);
+    const memory = await this.loadMemoryForViewer(req, userId, memoryId);
     return successResponse(res, { status: 201, message: "Memory created", data: { memory } });
   };
 
@@ -119,7 +121,7 @@ if (q) {
     const viewerId = currentUserId(req);
     const { memoryId } = req.params as { memoryId: string };
 
-    const memory = await this.loadMemoryForViewer(viewerId, memoryId);
+    const memory = await this.loadMemoryForViewer(req, viewerId, memoryId);
     return successResponse(res, { data: { memory } });
   };
 
@@ -133,7 +135,7 @@ if (q) {
     await this.assertPlaceExists(changes.placeId);
     await this.memoryModel.update({ id: memoryId }, changes);
 
-    const memory = await this.loadMemoryForViewer(userId, memoryId);
+    const memory = await this.loadMemoryForViewer(req, userId, memoryId);
     return successResponse(res, { message: "Memory updated", data: { memory } });
   };
 
@@ -166,7 +168,7 @@ if (q) {
       );
     });
 
-    const memory = await this.loadMemoryForViewer(userId, memoryId);
+    const memory = await this.loadMemoryForViewer(req, userId, memoryId);
     return successResponse(res, { message: "Tags updated", data: { memory } });
   };
 
@@ -195,9 +197,11 @@ if (q) {
       .limit(limit)
       .getManyAndCount();
 
+    const covers = await loadCoverUrls(baseUrl(req), items.map((m) => m.id));
+
     return successResponse(res, {
       data: {
-        items: items.map((m) => this.toSharedView(m)),
+        items: items.map((m) => ({ ...this.toSharedView(m), coverUrl: covers.get(m.id) ?? null })),
         meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
       },
     });
@@ -223,13 +227,15 @@ if (q) {
       .addOrderBy("m.id", "DESC")
       .getMany();
 
-    const tagsByMemory = await this.loadTags(items.map((m) => m.id));
+    const ids = items.map((m) => m.id);
+    const [tagsByMemory, covers] = await Promise.all([this.loadTags(ids), loadCoverUrls(baseUrl(req), ids)]);
 
     return successResponse(res, {
       data: {
         date,
         items: items.map((m) => ({
           ...m,
+          coverUrl: covers.get(m.id) ?? null,
           tags: tagsByMemory.get(m.id) ?? [],
           yearsAgo: year - Number(m.memoryDate.slice(0, 4)),
         })),
@@ -269,12 +275,13 @@ if (q) {
       .limit(limit)
       .getManyAndCount();
 
+    const covers = await loadCoverUrls(baseUrl(req), items.map((m) => m.id));
     let data: unknown[];
     if (isSelf) {
       const tagsByMemory = await this.loadTags(items.map((m) => m.id));
-      data = items.map((m) => ({ ...m, tags: tagsByMemory.get(m.id) ?? [] }));
+      data = items.map((m) => ({ ...m, coverUrl: covers.get(m.id) ?? null, tags: tagsByMemory.get(m.id) ?? [] }));
     } else {
-      data = items.map(({ isFavourite, ...m }) => m);
+      data = items.map(({ isFavourite, ...m }) => ({ ...m, coverUrl: covers.get(m.id) ?? null }));
     }
 
     return successResponse(res, {
@@ -284,9 +291,10 @@ if (q) {
 
   /**
    * One memory as the viewer may see it, or 404. Includes place, live media (in sort
-   * order) and owner. The owner also gets tags and isFavourite; everyone else doesn't.
+   * order, each with `url`), `coverUrl` and owner. The owner also gets tags and
+   * isFavourite; everyone else doesn't.
    */
-  private loadMemoryForViewer = async (viewerId: string, memoryId: string) => {
+  private loadMemoryForViewer = async (req: Request, viewerId: string, memoryId: string) => {
     const memory = await this.memoryModel.repo
       .createQueryBuilder("m")
       .innerJoin("m.user", "owner")
@@ -301,11 +309,17 @@ if (q) {
       .getOne();
     if (!memory) throw new NotFoundException("Memory not found");
 
-    if (memory.userId !== viewerId) return this.toSharedView(memory);
+    const base = baseUrl(req);
+    const media = {
+      mediaAssets: memory.mediaAssets.map((m) => toMediaResponse(base, m)),
+      coverUrl: (await loadCoverUrls(base, [memory.id])).get(memory.id) ?? null,
+    };
+
+    if (memory.userId !== viewerId) return { ...this.toSharedView(memory), ...media };
 
     const { user, ...rest } = memory;
     const tags = (await this.loadTags([memory.id])).get(memory.id) ?? [];
-    return { ...rest, owner: user, tags };
+    return { ...rest, ...media, owner: user, tags };
   };
 
   /** A memory as a non-owner sees it: `user` renamed to `owner`, isFavourite removed. */
