@@ -1,11 +1,13 @@
 import type { Request, Response } from "express";
-import { Not } from "typeorm";
+import { IsNull, MoreThan, Not, type EntityManager } from "typeorm";
+import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
 import { AuthSession, Friendship, Memory, SavedPlace, User } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
 import { ConflictException, NotFoundException, NotImplementedException, UnauthorizedException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
-import type { UpdateProfileDTO } from "./user.validation";
+import { hashPassword, verifyPassword } from "../../utils/security/hash";
+import type { ChangePasswordDTO, UpdateProfileDTO } from "./user.validation";
 
 /**
  * TODO:
@@ -80,9 +82,22 @@ class UserService {
     return successResponse(res, { message: "Profile updated", data: { user } });
   };
 
-  // PATCH /users/me/password  - verify current password, hash new one, revoke other sessions.
+  // PATCH /users/me/password  - body { currentPassword, newPassword } (8-128, must differ).
+  // 401 if currentPassword is wrong. Saves the new hash and logs out every other session;
+  // the session making this call stays logged in.
   changePassword = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { currentPassword, newPassword } = req.body as ChangePasswordDTO;
+
+    await this.checkPassword(userId, currentPassword, "Current password is incorrect");
+
+    const passwordHash = await hashPassword(newPassword);
+    await AppDataSource.transaction(async (manager) => {
+      await manager.update(User, { id: userId }, { passwordHash });
+      await this.revokeSessions(manager, userId, { keepSessionId: req.authSession?.id });
+    });
+
+    return successResponse(res, { message: "Password changed" });
   };
 
   // DELETE /users/me  - soft delete (sets deleted_at) and revoke all sessions.
@@ -101,6 +116,46 @@ class UserService {
   // DELETE /users/me/sessions/:sessionId  - revoke one of my sessions.
   revokeSession = async (req: Request, res: Response): Promise<Response> => {
     throw new NotImplementedException();
+  };
+
+  /** 401 unless `password` matches the user's stored hash. */
+  private checkPassword = async (userId: string, password: string, message: string): Promise<void> => {
+    // passwordHash is `select: false` on the entity, so add it explicitly.
+    const user = await this.userModel.repo
+      .createQueryBuilder("user")
+      .addSelect("user.passwordHash")
+      .where("user.id = :userId", { userId })
+      .getOne();
+    if (!user || !(await verifyPassword(password, user.passwordHash))) {
+      throw new UnauthorizedException(message);
+    }
+  };
+
+  /**
+   * Logs out the user's active sessions (all of them, all but one, or just one) and returns
+   * how many were logged out.
+   *
+   * Besides setting revoked_at, the stored refresh token hash is replaced with a value no
+   * token can hash to. /auth/refresh treats a revoked token that is presented again as a
+   * stolen one and logs out EVERY session of the user. Without this, the logged-out device's
+   * next automatic refresh would also log out the device that logged it out.
+   */
+  private revokeSessions = async (
+    manager: EntityManager,
+    userId: string,
+    { keepSessionId, onlySessionId }: { keepSessionId?: string; onlySessionId?: string } = {},
+  ): Promise<number> => {
+    const qb = manager
+      .createQueryBuilder()
+      .update(AuthSession)
+      .set({ revokedAt: new Date(), refreshTokenHash: () => "CONCAT('revoked:', id)" })
+      .where("user_id = :userId", { userId })
+      .andWhere("revoked_at IS NULL");
+    if (keepSessionId) qb.andWhere("id <> :keepSessionId", { keepSessionId });
+    if (onlySessionId) qb.andWhere("id = :onlySessionId AND expires_at > :now", { onlySessionId, now: new Date() });
+
+    const result = await qb.execute();
+    return result.affected ?? 0;
   };
 
   // GET /users/:userId  - someone's profile, depending on how the viewer is connected to them.
