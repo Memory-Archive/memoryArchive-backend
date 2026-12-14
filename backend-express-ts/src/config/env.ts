@@ -33,6 +33,11 @@ export const env = {
     .map((origin) => origin.trim().replace(/\/+$/, ""))
     .filter(Boolean),
 
+  // Cloudinary stores memory photos (see utils/cloudinary.ts).
+  CLOUDINARY_CLOUD_NAME: required("CLOUDINARY_CLOUD_NAME"),
+  CLOUDINARY_API_KEY: required("CLOUDINARY_API_KEY"),
+  CLOUDINARY_API_SECRET: required("CLOUDINARY_API_SECRET"),
+
   // Outgoing email (password reset). Gmail: SMTP_USER is the Gmail address and SMTP_PASS
   // is a 16-character App Password (Google Account -> Security -> App passwords), never
   // the account's real password. Leave SMTP_USER empty in development to print emails

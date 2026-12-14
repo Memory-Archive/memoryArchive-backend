@@ -116,6 +116,7 @@ CREATE TABLE media_assets (
   memory_id         CHAR(36)      NOT NULL,
   user_id           CHAR(36)      NOT NULL,
   storage_key       VARCHAR(255)  NOT NULL,
+  secure_url        VARCHAR(500)  NOT NULL,
   original_filename VARCHAR(255)  NULL,
   media_type        VARCHAR(20)   NOT NULL,
   mime_type         VARCHAR(100)  NOT NULL,

@@ -14,6 +14,7 @@ import {
 } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
 import { hashPassword, verifyPassword } from "../../utils/security/hash";
+import { revokeSessions } from "../../utils/security/sessions";
 import {
   ACCESS_TOKEN_TTL_SECONDS,
   REFRESH_TOKEN_TTL_SECONDS,
@@ -214,7 +215,9 @@ class AuthService {
   // Look the token up by hash. It must be unused and unexpired, and the account still active.
   // In one transaction: claim the token (usedAt NULL -> now, so two concurrent requests
   // can't both use it), set the new password, and revoke every session of the user, so
-  // anyone logged in with the old password is signed out everywhere.
+  // anyone logged in with the old password is signed out everywhere. revokeSessions also
+  // replaces each refresh token hash, so an old device refreshing later gets a plain 401
+  // instead of tripping reuse detection and logging out the new login too.
   resetPassword = async (req: Request, res: Response): Promise<Response> => {
     const { token, password } = req.body as ResetPasswordDTO;
     const invalid = () => new BadRequestException("This reset link is invalid or has expired");
@@ -238,7 +241,7 @@ class AuthService {
       if (!claimed.affected) throw invalid();
 
       await manager.update(User, { id: user.id }, { passwordHash });
-      await manager.update(AuthSession, { userId: user.id, revokedAt: IsNull() }, { revokedAt: now });
+      await revokeSessions(manager, user.id);
     });
 
     return successResponse(res, { message: "Password has been reset. Please log in with your new password" });
