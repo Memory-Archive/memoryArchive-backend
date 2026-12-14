@@ -9,6 +9,7 @@ import { currentUserId } from "../../middleware/authentication.middleware";
 import { BadRequestException, NotFoundException } from "../../utils/errors/app.error";
 import { deleteImage, uploadImage } from "../../utils/cloudinary";
 import { successResponse } from "../../utils/response/success.response";
+import { withLockRetry } from "../../DB/lockErrors";
 import { findOwnMemory, findReadableMemory } from "../memories/memory.access";
 import type { CreateMediaDTO, ReorderMediaDTO, UpdateMediaDTO } from "./media.validation";
 
@@ -142,7 +143,7 @@ class MediaService {
     const changes = req.body as UpdateMediaDTO;
 
     await this.findOwnMedia(userId, mediaId);
-    await this.mediaModel.update({ id: mediaId }, changes);
+    await withLockRetry(() => this.mediaModel.update({ id: mediaId }, changes));
 
     const media = await this.findOwnMedia(userId, mediaId);
     return successResponse(res, { message: "Photo updated", data: { media } });
@@ -155,14 +156,16 @@ class MediaService {
 
     const media = await this.findOwnMedia(userId, mediaId);
     if (!media.isCover) {
-      await AppDataSource.transaction(async (manager) => {
-        await manager.update(
-          MediaAsset,
-          { memoryId: media.memoryId, isCover: true, deletedAt: IsNull() },
-          { isCover: false },
-        );
-        await manager.update(MediaAsset, { id: mediaId }, { isCover: true });
-      });
+      await withLockRetry(() =>
+        AppDataSource.transaction(async (manager) => {
+          await manager.update(
+            MediaAsset,
+            { memoryId: media.memoryId, isCover: true, deletedAt: IsNull() },
+            { isCover: false },
+          );
+          await manager.update(MediaAsset, { id: mediaId }, { isCover: true });
+        }),
+      );
       media.isCover = true;
     }
 
@@ -178,7 +181,7 @@ class MediaService {
 
     const media = await this.findOwnMedia(userId, mediaId);
     await deleteImage(media.storageKey);
-    await this.mediaModel.softDelete({ id: mediaId });
+    await withLockRetry(() => this.mediaModel.softDelete({ id: mediaId }));
 
     return successResponse(res, { message: "Photo deleted" });
   };
