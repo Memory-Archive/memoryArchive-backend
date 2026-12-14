@@ -35,6 +35,10 @@ export class User {
   @Column({ type: "varchar", length: 500, nullable: true })
   bio!: string | null;
 
+  /** Profile photo inside the uploads folder, e.g. "profile-photos/<uuid>.jpg". Never sent to the app: see users/user.view.ts. */
+  @Column({ name: "photo_path", type: "varchar", length: 255, nullable: true })
+  photoPath!: string | null;
+
   @Column({ type: "varchar", length: 20, default: "active" })
   status!: UserStatus;
 

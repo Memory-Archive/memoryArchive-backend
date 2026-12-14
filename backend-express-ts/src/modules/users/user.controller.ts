@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authentication } from "../../middleware/authentication.middleware";
 import { validation } from "../../middleware/validation.middleware";
+import { singleImage } from "../../utils/upload/imageUpload";
 import memoryService from "../memories/memory.service";
 import { listUserMemories } from "../memories/memory.validation";
 import userService from "./user.service";
@@ -15,6 +16,12 @@ router.patch("/me/password", validation(validators.changePassword), userService.
 router.delete("/me", userService.deleteMe);
 router.get("/me/sessions", userService.listSessions);
 router.delete("/me/sessions/:sessionId", validation(validators.sessionIdParam), userService.revokeSession);
+
+// Profile photo: multipart/form-data with one image in the "photo" field.
+router.put("/me/photo", singleImage("photo"), userService.uploadPhoto);
+router.delete("/me/photo", userService.removePhoto);
+router.get("/:userId/photo", validation(validators.userIdParam), userService.getPhoto);
+
 router.get("/:userId", validation(validators.userIdParam), userService.getPublicProfile);
 router.get("/:userId/memories", validation(listUserMemories), memoryService.listForUser);
 

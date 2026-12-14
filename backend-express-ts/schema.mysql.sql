@@ -10,6 +10,7 @@ CREATE TABLE users (
   password_hash     VARCHAR(255) NOT NULL,
   display_name      VARCHAR(80)  NULL,
   bio               VARCHAR(500) NULL,
+  photo_path        VARCHAR(255) NULL,
   status            VARCHAR(20)  NOT NULL DEFAULT 'active',
   email_verified_at DATETIME     NULL,
   last_login_at     DATETIME     NULL,

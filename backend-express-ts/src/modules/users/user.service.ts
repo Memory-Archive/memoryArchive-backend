@@ -1,10 +1,14 @@
 import type { Request, Response } from "express";
+import path from "node:path";
 import { Not } from "typeorm";
 import { DBService } from "../../DB/db.service";
 import { AuthSession, Friendship, Memory, SavedPlace, User } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
 import { ConflictException, NotFoundException, NotImplementedException, UnauthorizedException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
+import { MIME_BY_EXT, deleteUpload, requireImage, resolveUploadPath, saveUpload } from "../../utils/upload/imageUpload";
+import { baseUrl } from "../media/media.view";
+import { toUserResponse } from "./user.view";
 import type { UpdateProfileDTO } from "./user.validation";
 
 /**
@@ -49,7 +53,7 @@ class UserService {
     ]);
 
     return successResponse(res, {
-      data: { user: req.user, counts: { friends, pendingFriendRequests, memories, places, years } },
+      data: { user: toUserResponse(baseUrl(req), req.user), counts: { friends, pendingFriendRequests, memories, places, years } },
     });
   };
 
@@ -77,7 +81,7 @@ class UserService {
 
     // Re-read so the response has the stored values, including the new updatedAt.
     const user = await this.userModel.findOneBy({ id: userId });
-    return successResponse(res, { message: "Profile updated", data: { user } });
+    return successResponse(res, { message: "Profile updated", data: { user: user && toUserResponse(baseUrl(req), user) } });
   };
 
   // PATCH /users/me/password  - verify current password, hash new one, revoke other sessions.
@@ -121,7 +125,7 @@ class UserService {
 
     const user = await this.userModel.findOne({
       where: { id: userId, status: "active" },
-      select: { id: true, username: true, displayName: true, bio: true },
+      select: { id: true, username: true, displayName: true, bio: true, photoPath: true },
     });
     if (!user) throw new NotFoundException("User not found");
 
@@ -141,12 +145,76 @@ class UserService {
 
     const isFriendOrSelf = friendship.status === "friends" || friendship.status === "self";
     if (!isFriendOrSelf) {
-      const { id, username, displayName } = user;
-      return successResponse(res, { data: { user: { id, username, displayName }, friendship } });
+      const { id, username, displayName, photoPath } = user;
+      return successResponse(res, {
+        data: { user: toUserResponse(baseUrl(req), { id, username, displayName, photoPath }), friendship },
+      });
     }
 
     const friends = await this.countFriends(userId);
-    return successResponse(res, { data: { user, friendship, counts: { friends } } });
+    return successResponse(res, { data: { user: toUserResponse(baseUrl(req), user), friendship, counts: { friends } } });
+  };
+
+  // PUT /users/me/photo   (multipart/form-data, one image in the "photo" field)
+  // JPEG / PNG / WebP / HEIC (checked by file signature), max 10 MB. Same order as the
+  // saved place cover: save the new file, point the row at it, then delete the old file,
+  // so a failure part way never leaves the row pointing at a missing file.
+  uploadPhoto = async (req: Request, res: Response): Promise<Response> => {
+    if (!req.user) throw new UnauthorizedException();
+    const userId = req.user.id;
+    const oldPath = req.user.photoPath;
+
+    const image = requireImage(req.file, "photo");
+    const photoPath = await saveUpload(req.file!.buffer, "profile-photos", image.ext);
+
+    await this.userModel.update({ id: userId }, { photoPath }).catch(async (err) => {
+      await deleteUpload(photoPath);
+      throw err;
+    });
+    if (oldPath && oldPath !== photoPath) await deleteUpload(oldPath);
+
+    const user = await this.userModel.findOneBy({ id: userId });
+    return successResponse(res, { message: "Profile photo updated", data: { user: user && toUserResponse(baseUrl(req), user) } });
+  };
+
+  // DELETE /users/me/photo  - removes the photo (column and file). Fine if there was none.
+  removePhoto = async (req: Request, res: Response): Promise<Response> => {
+    if (!req.user) throw new UnauthorizedException();
+    const userId = req.user.id;
+
+    if (req.user.photoPath) {
+      await this.userModel.update({ id: userId }, { photoPath: null });
+      await deleteUpload(req.user.photoPath);
+    }
+
+    const user = await this.userModel.findOneBy({ id: userId });
+    return successResponse(res, { message: "Profile photo removed", data: { user: user && toUserResponse(baseUrl(req), user) } });
+  };
+
+  // GET /users/:userId/photo
+  // Streams someone's profile photo to any logged-in user, like username and displayName
+  // on GET /users/:userId. Disabled / deleted users and users without a photo get 404.
+  getPhoto = async (req: Request, res: Response): Promise<void> => {
+    const { userId } = req.params as { userId: string };
+
+    const user = await this.userModel.findOne({ where: { id: userId, status: "active" }, select: { id: true, photoPath: true } });
+    if (!user?.photoPath) throw new NotFoundException("Profile photo not found");
+
+    const ext = path.extname(user.photoPath).slice(1);
+    res.setHeader("Content-Type", MIME_BY_EXT[ext] ?? "application/octet-stream");
+    // The URL changes on every upload (?v=...), so the app may cache it, but only privately.
+    res.setHeader("Cache-Control", "private, max-age=86400");
+    // helmet defaults to same-origin; the Flutter web app runs on another origin.
+    // The bearer token check is what protects the file.
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+
+    await new Promise<void>((resolve, reject) => {
+      res.sendFile(resolveUploadPath(user.photoPath!), { dotfiles: "deny" }, (err) => {
+        if (!err) return resolve();
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return reject(new NotFoundException("Profile photo not found"));
+        reject(err);
+      });
+    });
   };
 
   /** Accepted friendships of `userId`, skipping friends who are disabled or soft-deleted. */
