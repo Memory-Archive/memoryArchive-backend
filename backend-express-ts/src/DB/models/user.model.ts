@@ -35,6 +35,17 @@ export class User {
   @Column({ type: "varchar", length: 500, nullable: true })
   bio!: string | null;
 
+  /**
+   * Cloudinary public_id of the profile photo (used to delete it). Not loaded by default,
+   * so it is never sent to clients; use `select` when replacing or removing the photo.
+   */
+  @Column({ name: "photo_public_id", type: "varchar", length: 255, nullable: true, select: false })
+  photoPublicId!: string | null;
+
+  /** HTTPS delivery URL of the profile photo, returned by Cloudinary. */
+  @Column({ name: "photo_url", type: "varchar", length: 500, nullable: true })
+  photoUrl!: string | null;
+
   @Column({ type: "varchar", length: 20, default: "active" })
   status!: UserStatus;
 

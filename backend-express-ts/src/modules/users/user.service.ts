@@ -4,7 +4,8 @@ import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
 import { AuthSession, Friendship, Memory, SavedPlace, User } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
-import { ConflictException, NotFoundException, UnauthorizedException } from "../../utils/errors/app.error";
+import { deleteImage, uploadImage } from "../../utils/cloudinary";
+import { BadRequestException, ConflictException, NotFoundException, UnauthorizedException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
 import { hashPassword, verifyPassword } from "../../utils/security/hash";
 import { revokeSessions } from "../../utils/security/sessions";
@@ -197,7 +198,7 @@ class UserService {
 
     const user = await this.userModel.findOne({
       where: { id: userId, status: "active" },
-      select: { id: true, username: true, displayName: true, bio: true },
+      select: { id: true, username: true, displayName: true, bio: true, photoUrl: true },
     });
     if (!user) throw new NotFoundException("User not found");
 
@@ -217,12 +218,64 @@ class UserService {
 
     const isFriendOrSelf = friendship.status === "friends" || friendship.status === "self";
     if (!isFriendOrSelf) {
-      const { id, username, displayName } = user;
-      return successResponse(res, { data: { user: { id, username, displayName }, friendship } });
+      const { id, username, displayName, photoUrl } = user;
+      return successResponse(res, { data: { user: { id, username, displayName, photoUrl }, friendship } });
     }
 
     const friends = await this.countFriends(userId);
     return successResponse(res, { data: { user, friendship, counts: { friends } } });
+  };
+
+  // PUT /users/me/photo   (multipart/form-data, one image in the "photo" field)
+  // Uploaded to Cloudinary under profiles/<userId>. Same order as the saved place cover:
+  // upload the new image, point the row at it, then delete the old image, so a failure
+  // part way never leaves the row pointing at a missing image.
+  uploadPhoto = async (req: Request, res: Response): Promise<Response> => {
+    const userId = currentUserId(req);
+    if (!req.file) throw new BadRequestException('Attach an image in the "photo" form field');
+
+    const oldPublicId = await this.findPhotoPublicId(userId);
+    const uploaded = await uploadImage(req.file.buffer, `profiles/${userId}`);
+
+    await this.userModel
+      .update({ id: userId }, { photoPublicId: uploaded.public_id, photoUrl: uploaded.secure_url })
+      .catch(async (err) => {
+        await this.deletePhotoImage(uploaded.public_id);
+        throw err;
+      });
+    await this.deletePhotoImage(oldPublicId);
+
+    const user = await this.userModel.findOneBy({ id: userId });
+    return successResponse(res, { message: "Profile photo updated", data: { user } });
+  };
+
+  // DELETE /users/me/photo  - removes the photo (columns and Cloudinary image). Fine if there was none.
+  removePhoto = async (req: Request, res: Response): Promise<Response> => {
+    const userId = currentUserId(req);
+
+    const publicId = await this.findPhotoPublicId(userId);
+    if (publicId) {
+      await this.userModel.update({ id: userId }, { photoPublicId: null, photoUrl: null });
+      await this.deletePhotoImage(publicId);
+    }
+
+    const user = await this.userModel.findOneBy({ id: userId });
+    return successResponse(res, { message: "Profile photo removed", data: { user } });
+  };
+
+  /** Cloudinary public_id of the user's current profile photo (not loaded on req.user). */
+  private findPhotoPublicId = async (userId: string): Promise<string | null> => {
+    const user = await this.userModel.findOne({ where: { id: userId }, select: { id: true, photoPublicId: true } });
+    return user?.photoPublicId ?? null;
+  };
+
+  /**
+   * Best-effort removal of a profile image that nothing points at any more: a failure only
+   * leaves an orphan image on Cloudinary, so it is logged, never thrown.
+   */
+  private deletePhotoImage = async (publicId: string | null | undefined): Promise<void> => {
+    if (!publicId) return;
+    await deleteImage(publicId).catch((err) => console.error(`Could not delete Cloudinary image ${publicId}:`, err));
   };
 
   /** Accepted friendships of `userId`, skipping friends who are disabled or soft-deleted. */
