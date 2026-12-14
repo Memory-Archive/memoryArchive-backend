@@ -34,5 +34,8 @@ export const sendMail = async (message: MailMessage): Promise<void> => {
     console.log(`[mail:dev] To: ${message.to}\n[mail:dev] Subject: ${message.subject}\n${message.text}`);
     return;
   }
-  await getTransporter().sendMail({ from: env.MAIL_FROM, ...message });
+  const info = await getTransporter().sendMail({ from: env.MAIL_FROM, ...message });
+  console.log(
+    `[mail] Sent "${message.subject}" (id ${info.messageId}, accepted ${info.accepted?.length ?? 0}, rejected ${info.rejected?.length ?? 0})`,
+  );
 };
