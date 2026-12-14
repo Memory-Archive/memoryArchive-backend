@@ -24,13 +24,10 @@ export const globalErrorHandler = (err: unknown, _req: Request, res: Response, _
     return res.status(err.statusCode).json({ message: err.message, details: err.details });
   }
 
-  // File upload problems (multer): too big, wrong form field, more than one file.
+  // File upload errors from multer (too large, wrong field name, ...).
   if (err instanceof MulterError) {
-    if (err.code === "LIMIT_FILE_SIZE") {
-      return res.status(413).json({ message: "File is too large (max 10 MB)" });
-    }
-    const message = err.code === "LIMIT_UNEXPECTED_FILE" ? `Unexpected file field "${err.field}"` : err.message;
-    return res.status(400).json({ message });
+    const status = err.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+    return res.status(status).json({ message: err.message, details: { field: err.field } });
   }
 
   if (err instanceof QueryFailedError) {

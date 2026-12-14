@@ -32,6 +32,11 @@ export const env = {
     .split(",")
     .map((origin) => origin.trim().replace(/\/+$/, ""))
     .filter(Boolean),
+
+  // Cloudinary stores memory photos (see utils/cloudinary.ts).
+  CLOUDINARY_CLOUD_NAME: required("CLOUDINARY_CLOUD_NAME"),
+  CLOUDINARY_API_KEY: required("CLOUDINARY_API_KEY"),
+  CLOUDINARY_API_SECRET: required("CLOUDINARY_API_SECRET"),
 } as const;
 
 if (env.JWT_ACCESS_SECRET.length < 32) {
