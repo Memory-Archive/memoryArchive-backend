@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import { IsNull, MoreThan, Not, type EntityManager } from "typeorm";
+import { IsNull, MoreThan, Not } from "typeorm";
 import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
 import { AuthSession, Friendship, Memory, SavedPlace, User } from "../../DB/models";
@@ -7,6 +7,7 @@ import { currentUserId } from "../../middleware/authentication.middleware";
 import { ConflictException, NotFoundException, UnauthorizedException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
 import { hashPassword, verifyPassword } from "../../utils/security/hash";
+import { revokeSessions } from "../../utils/security/sessions";
 import type { ChangePasswordDTO, DeleteAccountDTO, UpdateProfileDTO } from "./user.validation";
 
 /**
@@ -94,7 +95,7 @@ class UserService {
     const passwordHash = await hashPassword(newPassword);
     await AppDataSource.transaction(async (manager) => {
       await manager.update(User, { id: userId }, { passwordHash });
-      await this.revokeSessions(manager, userId, { keepSessionId: req.authSession?.id });
+      await revokeSessions(manager, userId, { keepSessionId: req.authSession?.id });
     });
 
     return successResponse(res, { message: "Password changed" });
@@ -114,7 +115,7 @@ class UserService {
 
     await AppDataSource.transaction(async (manager) => {
       await manager.softDelete(User, { id: userId });
-      await this.revokeSessions(manager, userId);
+      await revokeSessions(manager, userId);
       await manager
         .createQueryBuilder()
         .delete()
@@ -159,7 +160,7 @@ class UserService {
     const userId = currentUserId(req);
     const { sessionId } = req.params as { sessionId: string };
 
-    const revoked = await this.revokeSessions(AppDataSource.manager, userId, { onlySessionId: sessionId });
+    const revoked = await revokeSessions(AppDataSource.manager, userId, { onlySessionId: sessionId });
     if (revoked === 0) throw new NotFoundException("Session not found");
 
     return successResponse(res, { message: "Session logged out" });
@@ -176,33 +177,6 @@ class UserService {
     if (!user || !(await verifyPassword(password, user.passwordHash))) {
       throw new UnauthorizedException(message);
     }
-  };
-
-  /**
-   * Logs out the user's active sessions (all of them, all but one, or just one) and returns
-   * how many were logged out.
-   *
-   * Besides setting revoked_at, the stored refresh token hash is replaced with a value no
-   * token can hash to. /auth/refresh treats a revoked token that is presented again as a
-   * stolen one and logs out EVERY session of the user. Without this, the logged-out device's
-   * next automatic refresh would also log out the device that logged it out.
-   */
-  private revokeSessions = async (
-    manager: EntityManager,
-    userId: string,
-    { keepSessionId, onlySessionId }: { keepSessionId?: string; onlySessionId?: string } = {},
-  ): Promise<number> => {
-    const qb = manager
-      .createQueryBuilder()
-      .update(AuthSession)
-      .set({ revokedAt: new Date(), refreshTokenHash: () => "CONCAT('revoked:', id)" })
-      .where("user_id = :userId", { userId })
-      .andWhere("revoked_at IS NULL");
-    if (keepSessionId) qb.andWhere("id <> :keepSessionId", { keepSessionId });
-    if (onlySessionId) qb.andWhere("id = :onlySessionId AND expires_at > :now", { onlySessionId, now: new Date() });
-
-    const result = await qb.execute();
-    return result.affected ?? 0;
   };
 
   // GET /users/:userId  - someone's profile, depending on how the viewer is connected to them.
