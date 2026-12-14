@@ -1,11 +1,13 @@
 import type { Request, Response } from "express";
-import { Not } from "typeorm";
+import { IsNull, MoreThan, Not, type EntityManager } from "typeorm";
+import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
 import { AuthSession, Friendship, Memory, SavedPlace, User } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
-import { ConflictException, NotFoundException, NotImplementedException, UnauthorizedException } from "../../utils/errors/app.error";
+import { ConflictException, NotFoundException, UnauthorizedException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
-import type { UpdateProfileDTO } from "./user.validation";
+import { hashPassword, verifyPassword } from "../../utils/security/hash";
+import type { ChangePasswordDTO, DeleteAccountDTO, UpdateProfileDTO } from "./user.validation";
 
 /**
  * TODO:
@@ -80,27 +82,127 @@ class UserService {
     return successResponse(res, { message: "Profile updated", data: { user } });
   };
 
-  // PATCH /users/me/password  - verify current password, hash new one, revoke other sessions.
+  // PATCH /users/me/password  - body { currentPassword, newPassword } (8-128, must differ).
+  // 401 if currentPassword is wrong. Saves the new hash and logs out every other session;
+  // the session making this call stays logged in.
   changePassword = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { currentPassword, newPassword } = req.body as ChangePasswordDTO;
+
+    await this.checkPassword(userId, currentPassword, "Current password is incorrect");
+
+    const passwordHash = await hashPassword(newPassword);
+    await AppDataSource.transaction(async (manager) => {
+      await manager.update(User, { id: userId }, { passwordHash });
+      await this.revokeSessions(manager, userId, { keepSessionId: req.authSession?.id });
+    });
+
+    return successResponse(res, { message: "Password changed" });
   };
 
-  // DELETE /users/me  - soft delete (sets deleted_at) and revoke all sessions.
-  // FRIENDS: friendships only CASCADE on a hard delete, so a soft-deleted user's rows stay.
-  // In the same transaction, delete all friendships where they are requester or addressee,
-  // otherwise they keep showing up in other people's friend lists and pending requests.
+  // DELETE /users/me  - body { password }; 401 if wrong.
+  // In one transaction: soft delete the user (sets deleted_at), revoke all their sessions and
+  // delete their friendships. Friendships only CASCADE on a hard delete, so without this the
+  // user would keep showing up in other people's friend lists and pending requests.
+  // Their memories become unreachable: the owner can't log in any more, and with no friendships
+  // left nobody passes the "friends" visibility check.
   deleteMe = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { password } = req.body as DeleteAccountDTO;
+
+    await this.checkPassword(userId, password, "Password is incorrect");
+
+    await AppDataSource.transaction(async (manager) => {
+      await manager.softDelete(User, { id: userId });
+      await this.revokeSessions(manager, userId);
+      await manager
+        .createQueryBuilder()
+        .delete()
+        .from(Friendship)
+        .where("requester_id = :userId OR addressee_id = :userId", { userId })
+        .execute();
+    });
+
+    return successResponse(res, { message: "Account deleted" });
   };
 
-  // GET /users/me/sessions  - active (not revoked, not expired) sessions.
+  // GET /users/me/sessions  - my active (not revoked, not expired) sessions, newest first.
+  // Each /auth/refresh replaces the session row with a new one (rotation), so a row's
+  // createdAt is the last time that device logged in or refreshed: it is returned as
+  // lastActiveAt. isCurrent marks the session making this call.
   listSessions = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const currentSessionId = req.authSession?.id;
+
+    const sessions = await this.sessionModel.find({
+      where: { userId, revokedAt: IsNull(), expiresAt: MoreThan(new Date()) },
+      order: { createdAt: "DESC" },
+    });
+
+    const items = sessions.map((s) => ({
+      id: s.id,
+      deviceName: s.deviceName,
+      userAgent: s.userAgent,
+      ipAddress: s.ipAddress,
+      lastActiveAt: s.createdAt,
+      expiresAt: s.expiresAt,
+      isCurrent: s.id === currentSessionId,
+    }));
+
+    return successResponse(res, { data: { sessions: items } });
   };
 
-  // DELETE /users/me/sessions/:sessionId  - revoke one of my sessions.
+  // DELETE /users/me/sessions/:sessionId  - log out one of my active sessions.
+  // 404 if it isn't mine or is already logged out / expired. The device's next request with
+  // its access token gets 401, and its refresh token stops working.
   revokeSession = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { sessionId } = req.params as { sessionId: string };
+
+    const revoked = await this.revokeSessions(AppDataSource.manager, userId, { onlySessionId: sessionId });
+    if (revoked === 0) throw new NotFoundException("Session not found");
+
+    return successResponse(res, { message: "Session logged out" });
+  };
+
+  /** 401 unless `password` matches the user's stored hash. */
+  private checkPassword = async (userId: string, password: string, message: string): Promise<void> => {
+    // passwordHash is `select: false` on the entity, so add it explicitly.
+    const user = await this.userModel.repo
+      .createQueryBuilder("user")
+      .addSelect("user.passwordHash")
+      .where("user.id = :userId", { userId })
+      .getOne();
+    if (!user || !(await verifyPassword(password, user.passwordHash))) {
+      throw new UnauthorizedException(message);
+    }
+  };
+
+  /**
+   * Logs out the user's active sessions (all of them, all but one, or just one) and returns
+   * how many were logged out.
+   *
+   * Besides setting revoked_at, the stored refresh token hash is replaced with a value no
+   * token can hash to. /auth/refresh treats a revoked token that is presented again as a
+   * stolen one and logs out EVERY session of the user. Without this, the logged-out device's
+   * next automatic refresh would also log out the device that logged it out.
+   */
+  private revokeSessions = async (
+    manager: EntityManager,
+    userId: string,
+    { keepSessionId, onlySessionId }: { keepSessionId?: string; onlySessionId?: string } = {},
+  ): Promise<number> => {
+    const qb = manager
+      .createQueryBuilder()
+      .update(AuthSession)
+      .set({ revokedAt: new Date(), refreshTokenHash: () => "CONCAT('revoked:', id)" })
+      .where("user_id = :userId", { userId })
+      .andWhere("revoked_at IS NULL");
+    if (keepSessionId) qb.andWhere("id <> :keepSessionId", { keepSessionId });
+    if (onlySessionId) qb.andWhere("id = :onlySessionId AND expires_at > :now", { onlySessionId, now: new Date() });
+
+    const result = await qb.execute();
+    return result.affected ?? 0;
   };
 
   // GET /users/:userId  - someone's profile, depending on how the viewer is connected to them.
