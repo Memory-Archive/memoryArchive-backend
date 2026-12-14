@@ -4,7 +4,7 @@ import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
 import { AuthSession, Friendship, Memory, SavedPlace, User } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
-import { ConflictException, NotFoundException, NotImplementedException, UnauthorizedException } from "../../utils/errors/app.error";
+import { ConflictException, NotFoundException, UnauthorizedException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
 import { hashPassword, verifyPassword } from "../../utils/security/hash";
 import type { ChangePasswordDTO, DeleteAccountDTO, UpdateProfileDTO } from "./user.validation";
@@ -126,14 +126,43 @@ class UserService {
     return successResponse(res, { message: "Account deleted" });
   };
 
-  // GET /users/me/sessions  - active (not revoked, not expired) sessions.
+  // GET /users/me/sessions  - my active (not revoked, not expired) sessions, newest first.
+  // Each /auth/refresh replaces the session row with a new one (rotation), so a row's
+  // createdAt is the last time that device logged in or refreshed: it is returned as
+  // lastActiveAt. isCurrent marks the session making this call.
   listSessions = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const currentSessionId = req.authSession?.id;
+
+    const sessions = await this.sessionModel.find({
+      where: { userId, revokedAt: IsNull(), expiresAt: MoreThan(new Date()) },
+      order: { createdAt: "DESC" },
+    });
+
+    const items = sessions.map((s) => ({
+      id: s.id,
+      deviceName: s.deviceName,
+      userAgent: s.userAgent,
+      ipAddress: s.ipAddress,
+      lastActiveAt: s.createdAt,
+      expiresAt: s.expiresAt,
+      isCurrent: s.id === currentSessionId,
+    }));
+
+    return successResponse(res, { data: { sessions: items } });
   };
 
-  // DELETE /users/me/sessions/:sessionId  - revoke one of my sessions.
+  // DELETE /users/me/sessions/:sessionId  - log out one of my active sessions.
+  // 404 if it isn't mine or is already logged out / expired. The device's next request with
+  // its access token gets 401, and its refresh token stops working.
   revokeSession = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { sessionId } = req.params as { sessionId: string };
+
+    const revoked = await this.revokeSessions(AppDataSource.manager, userId, { onlySessionId: sessionId });
+    if (revoked === 0) throw new NotFoundException("Session not found");
+
+    return successResponse(res, { message: "Session logged out" });
   };
 
   /** 401 unless `password` matches the user's stored hash. */
