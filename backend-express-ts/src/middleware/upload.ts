@@ -27,3 +27,6 @@ const upload = multer({
 
 /** Up to 10 images in the "photo" form field (req.files). */
 export const uploadPhoto = upload.array("photo", 10);
+
+/** Exactly one image in the given form field (req.file), e.g. a cover or profile photo. */
+export const uploadSingleImage = (field: string) => upload.single(field);
