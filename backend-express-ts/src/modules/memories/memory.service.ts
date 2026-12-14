@@ -6,6 +6,7 @@ import { Friendship, Memory, Place, Tag, User } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
 import { BadRequestException, NotFoundException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
+import { loadCoverUrls } from "../media/media.view";
 import { canReadMemorySql, findOwnMemory, isFriendOfOwnerSql } from "./memory.access";
 import type {
   CreateMemoryDTO,
@@ -80,11 +81,12 @@ if (q) {
       .limit(limit)
       .getManyAndCount();
 
-    const tagsByMemory = await this.loadTags(items.map((m) => m.id));
+    const ids = items.map((m) => m.id);
+    const [tagsByMemory, covers] = await Promise.all([this.loadTags(ids), loadCoverUrls(ids)]);
 
     return successResponse(res, {
       data: {
-        items: items.map((m) => ({ ...m, tags: tagsByMemory.get(m.id) ?? [] })),
+        items: items.map((m) => ({ ...m, coverUrl: covers.get(m.id) ?? null, tags: tagsByMemory.get(m.id) ?? [] })),
         meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
       },
     });
@@ -195,9 +197,11 @@ if (q) {
       .limit(limit)
       .getManyAndCount();
 
+    const covers = await loadCoverUrls(items.map((m) => m.id));
+
     return successResponse(res, {
       data: {
-        items: items.map((m) => this.toSharedView(m)),
+        items: items.map((m) => ({ ...this.toSharedView(m), coverUrl: covers.get(m.id) ?? null })),
         meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
       },
     });
@@ -223,13 +227,15 @@ if (q) {
       .addOrderBy("m.id", "DESC")
       .getMany();
 
-    const tagsByMemory = await this.loadTags(items.map((m) => m.id));
+    const ids = items.map((m) => m.id);
+    const [tagsByMemory, covers] = await Promise.all([this.loadTags(ids), loadCoverUrls(ids)]);
 
     return successResponse(res, {
       data: {
         date,
         items: items.map((m) => ({
           ...m,
+          coverUrl: covers.get(m.id) ?? null,
           tags: tagsByMemory.get(m.id) ?? [],
           yearsAgo: year - Number(m.memoryDate.slice(0, 4)),
         })),
@@ -269,12 +275,13 @@ if (q) {
       .limit(limit)
       .getManyAndCount();
 
+    const covers = await loadCoverUrls(items.map((m) => m.id));
     let data: unknown[];
     if (isSelf) {
       const tagsByMemory = await this.loadTags(items.map((m) => m.id));
-      data = items.map((m) => ({ ...m, tags: tagsByMemory.get(m.id) ?? [] }));
+      data = items.map((m) => ({ ...m, coverUrl: covers.get(m.id) ?? null, tags: tagsByMemory.get(m.id) ?? [] }));
     } else {
-      data = items.map(({ isFavourite, ...m }) => m);
+      data = items.map(({ isFavourite, ...m }) => ({ ...m, coverUrl: covers.get(m.id) ?? null }));
     }
 
     return successResponse(res, {
@@ -284,7 +291,8 @@ if (q) {
 
   /**
    * One memory as the viewer may see it, or 404. Includes place, live media (in sort
-   * order) and owner. The owner also gets tags and isFavourite; everyone else doesn't.
+   * order, each with its Cloudinary `secureUrl`), `coverUrl` and owner. The owner also gets tags and
+   * isFavourite; everyone else doesn't.
    */
   private loadMemoryForViewer = async (viewerId: string, memoryId: string) => {
     const memory = await this.memoryModel.repo
@@ -301,11 +309,13 @@ if (q) {
       .getOne();
     if (!memory) throw new NotFoundException("Memory not found");
 
-    if (memory.userId !== viewerId) return this.toSharedView(memory);
+    const coverUrl = (await loadCoverUrls([memory.id])).get(memory.id) ?? null;
+
+    if (memory.userId !== viewerId) return { ...this.toSharedView(memory), coverUrl };
 
     const { user, ...rest } = memory;
     const tags = (await this.loadTags([memory.id])).get(memory.id) ?? [];
-    return { ...rest, owner: user, tags };
+    return { ...rest, coverUrl, owner: user, tags };
   };
 
   /** A memory as a non-owner sees it: `user` renamed to `owner`, isFavourite removed. */

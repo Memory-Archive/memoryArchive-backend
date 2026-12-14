@@ -44,9 +44,20 @@ export class SavedPlace {
   @Column({ type: "varchar", length: 120, nullable: true })
   area!: string | null;
 
-  /** Photo shown on the place card. Cleared by the DB if that photo is deleted. */
+  /** A memory photo chosen as the card photo. Cleared by the DB if that photo is deleted. */
   @Column({ name: "cover_media_id", type: "char", length: 36, nullable: true })
   coverMediaId!: string | null;
+
+  /**
+   * Cloudinary public_id of the cover photo uploaded with PUT /saved-places/:id/cover
+   * (used to delete it). Not loaded by default, so it is never sent to clients.
+   */
+  @Column({ name: "cover_public_id", type: "varchar", length: 255, nullable: true, select: false })
+  coverPublicId!: string | null;
+
+  /** HTTPS delivery URL of the uploaded cover photo, returned by Cloudinary. */
+  @Column({ name: "cover_url", type: "varchar", length: 500, nullable: true })
+  coverUrl!: string | null;
 
   @CreateDateColumn({ name: "created_at", type: "datetime" })
   createdAt!: Date;
