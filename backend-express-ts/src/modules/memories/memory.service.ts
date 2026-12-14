@@ -1,7 +1,8 @@
 import type { Request, Response } from "express";
-import { In, type SelectQueryBuilder } from "typeorm";
+import { In, IsNull, type SelectQueryBuilder } from "typeorm";
 import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
+import { withLockRetry } from "../../DB/lockErrors";
 import { Friendship, Memory, Place, Tag, User } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
 import { BadRequestException, NotFoundException } from "../../utils/errors/app.error";
@@ -133,7 +134,12 @@ if (q) {
 
     await findOwnMemory(userId, memoryId);
     await this.assertPlaceExists(changes.placeId);
-    await this.memoryModel.update({ id: memoryId }, changes);
+    // One autocommit UPDATE, guarded by owner + not deleted, so it can't hit a memory
+    // that was deleted between the check above and this write.
+    const affected = await withLockRetry(() =>
+      this.memoryModel.update({ id: memoryId, userId, deletedAt: IsNull() }, changes),
+    );
+    if (!affected) throw new NotFoundException("Memory not found");
 
     const memory = await this.loadMemoryForViewer(userId, memoryId);
     return successResponse(res, { message: "Memory updated", data: { memory } });
@@ -144,8 +150,12 @@ if (q) {
     const userId = currentUserId(req);
     const { memoryId } = req.params as { memoryId: string };
 
-    await findOwnMemory(userId, memoryId);
-    await this.memoryModel.softDelete({ id: memoryId });
+    // Owner + not-yet-deleted are part of the UPDATE itself: 0 rows means it isn't
+    // the user's memory or it is already deleted (404 either way, see header).
+    const affected = await withLockRetry(() =>
+      this.memoryModel.softDelete({ id: memoryId, userId, deletedAt: IsNull() }),
+    );
+    if (!affected) throw new NotFoundException("Memory not found");
     return successResponse(res, { message: "Memory deleted" });
   };
 
@@ -325,8 +335,10 @@ if (q) {
     const userId = currentUserId(req);
     const { memoryId } = req.params as { memoryId: string };
 
-    await findOwnMemory(userId, memoryId);
-    await this.memoryModel.update({ id: memoryId }, { isFavourite });
+    const affected = await withLockRetry(() =>
+      this.memoryModel.update({ id: memoryId, userId, deletedAt: IsNull() }, { isFavourite }),
+    );
+    if (!affected) throw new NotFoundException("Memory not found");
     return successResponse(res, {
       message: isFavourite ? "Added to favourites" : "Removed from favourites",
       data: { memoryId, isFavourite },

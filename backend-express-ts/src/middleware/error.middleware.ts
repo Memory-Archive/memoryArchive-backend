@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import { MulterError } from "multer";
 import { QueryFailedError } from "typeorm";
 import { env } from "../config/env";
+import { isLockError } from "../DB/lockErrors";
 import { AppError } from "../utils/errors/app.error";
 
 // MySQL error codes worth translating into client errors.
@@ -28,6 +29,17 @@ export const globalErrorHandler = (err: unknown, _req: Request, res: Response, _
   if (err instanceof MulterError) {
     const status = err.code === "LIMIT_FILE_SIZE" ? 413 : 400;
     return res.status(status).json({ message: err.message, details: { field: err.field } });
+  }
+
+  // Another transaction holds a lock on these rows (TiDB 9004 / 9007, MySQL 1205 / 1213).
+  // Temporary, so 503 + Retry-After instead of a 500 the app can't explain.
+  if (isLockError(err)) {
+    console.error(err);
+    res.setHeader("Retry-After", "5");
+    return res.status(503).json({
+      message: "This item is busy right now. Please try again in a moment.",
+      ...(isDev && { details: (err as Error).message }),
+    });
   }
 
   if (err instanceof QueryFailedError) {
