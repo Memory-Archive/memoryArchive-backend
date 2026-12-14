@@ -1,5 +1,4 @@
 SET FOREIGN_KEY_CHECKS = 0;
-START TRANSACTION;
 DELETE FROM media_comparisons WHERE id LIKE '5eed%' OR user_id LIKE '5eed%' OR left_media_asset_id LIKE '5eed%' OR right_media_asset_id LIKE '5eed%';
 DELETE FROM recommendation_feedback WHERE id LIKE '5eed%' OR user_id LIKE '5eed%';
 DELETE FROM activity_logs WHERE id LIKE '5eed%' OR user_id LIKE '5eed%';
@@ -26,5 +25,4 @@ DELETE FROM auth_sessions WHERE id LIKE '5eed%' OR user_id LIKE '5eed%';
 DELETE FROM password_reset_tokens WHERE id LIKE '5eed%' OR user_id LIKE '5eed%';
 UPDATE memories SET place_id = NULL WHERE place_id LIKE '5eed%';
 DELETE FROM places WHERE id LIKE '5eed%';
-COMMIT;
 SET FOREIGN_KEY_CHECKS = 1;
