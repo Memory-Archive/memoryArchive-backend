@@ -1,6 +1,3 @@
--- Removes everything seed_demo_data.sql added (every row whose id starts with 5eed),
--- so the seed can be loaded again. Places it gave to existing memories are cleared (the places are seed
--- rows too); the other values it filled in on existing rows stay.
 SET FOREIGN_KEY_CHECKS = 0;
 START TRANSACTION;
 DELETE FROM media_comparisons WHERE id LIKE '5eed%' OR user_id LIKE '5eed%' OR left_media_asset_id LIKE '5eed%' OR right_media_asset_id LIKE '5eed%';
@@ -27,7 +24,6 @@ DELETE FROM tags WHERE id LIKE '5eed%' OR user_id LIKE '5eed%';
 DELETE FROM friendships WHERE id LIKE '5eed%' OR requester_id LIKE '5eed%' OR addressee_id LIKE '5eed%';
 DELETE FROM auth_sessions WHERE id LIKE '5eed%' OR user_id LIKE '5eed%';
 DELETE FROM password_reset_tokens WHERE id LIKE '5eed%' OR user_id LIKE '5eed%';
-DELETE FROM users WHERE id LIKE '5eed%';
 UPDATE memories SET place_id = NULL WHERE place_id LIKE '5eed%';
 DELETE FROM places WHERE id LIKE '5eed%';
 COMMIT;
