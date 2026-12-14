@@ -255,8 +255,8 @@ WHERE m.id NOT LIKE '5eed%' AND m.deleted_at IS NULL AND (CONV(SUBSTR(MD5(CONCAT
 
 INSERT INTO friendships (id, requester_id, addressee_id, status, created_at, responded_at)
 SELECT CONCAT('5eed', SUBSTR(MD5(CONCAT_WS('|', d.id, u.id, 'f')),1,4), '-', SUBSTR(MD5(CONCAT_WS('|', d.id, u.id, 'f')),5,4), '-4', SUBSTR(MD5(CONCAT_WS('|', d.id, u.id, 'f')),9,3), '-8', SUBSTR(MD5(CONCAT_WS('|', d.id, u.id, 'f')),12,3), '-', SUBSTR(MD5(CONCAT_WS('|', d.id, u.id, 'f')),15,12)), d.id, u.id, 'accepted',
-       UTC_TIMESTAMP() - INTERVAL (20 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(u.id, d.id), 'f')),1,6),16,10) % 200)) DAY,
-       UTC_TIMESTAMP() - INTERVAL (19 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(u.id, d.id), 'f')),1,6),16,10) % 200)) DAY
+       TIMESTAMPADD(DAY, -(20 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(u.id, d.id), 'f')),1,6),16,10) % 200)), UTC_TIMESTAMP()),
+       TIMESTAMPADD(DAY, -(19 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(u.id, d.id), 'f')),1,6),16,10) % 200)), UTC_TIMESTAMP())
 FROM users u JOIN users d ON d.email IN ('nour.elsayed@example.com','omar.khaled@example.com','salma.fathy@example.com','youssef.mansour@example.com','mariam.adel@example.com','karim.hassan@example.com')
 WHERE u.id NOT LIKE '5eed%' AND u.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM friendships f WHERE (f.requester_id = d.id AND f.addressee_id = u.id) OR (f.requester_id = u.id AND f.addressee_id = d.id));
@@ -385,15 +385,15 @@ WHERE u.id NOT LIKE '5eed%' AND u.deleted_at IS NULL
 
 INSERT INTO comments (id, memory_id, user_id, body, created_at, updated_at, deleted_at)
 SELECT CONCAT('5eed', SUBSTR(MD5(CONCAT_WS('|', m.id, d.id, 'c')),1,4), '-', SUBSTR(MD5(CONCAT_WS('|', m.id, d.id, 'c')),5,4), '-4', SUBSTR(MD5(CONCAT_WS('|', m.id, d.id, 'c')),9,3), '-8', SUBSTR(MD5(CONCAT_WS('|', m.id, d.id, 'c')),12,3), '-', SUBSTR(MD5(CONCAT_WS('|', m.id, d.id, 'c')),15,12)), m.id, d.id, ELT(1 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(m.id, d.id), 'cb')),1,6),16,10) % 10), 'Take me with you next time!', 'This view is unreal.', 'Miss this so much.', 'Who took this photo? It''s so good.', 'We need to go back before the summer ends.', 'I still can''t believe we did this.', 'Saving this for when I need a good day.', 'Same time next year, no excuses.', 'You look so happy here.', 'Can you send me the full-size photos?'),
-       LEAST(UTC_TIMESTAMP(), m.created_at + INTERVAL (1 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(m.id, d.id), 'ct')),1,6),16,10) % 48)) HOUR),
-       LEAST(UTC_TIMESTAMP(), m.created_at + INTERVAL (1 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(m.id, d.id), 'ct')),1,6),16,10) % 48)) HOUR), NULL
+       LEAST(UTC_TIMESTAMP(), TIMESTAMPADD(HOUR, 1 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(m.id, d.id), 'ct')),1,6),16,10) % 48), m.created_at)),
+       LEAST(UTC_TIMESTAMP(), TIMESTAMPADD(HOUR, 1 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(m.id, d.id), 'ct')),1,6),16,10) % 48), m.created_at)), NULL
 FROM memories m JOIN users d ON d.email IN ('nour.elsayed@example.com','omar.khaled@example.com','salma.fathy@example.com','youssef.mansour@example.com','mariam.adel@example.com','karim.hassan@example.com')
 WHERE m.id NOT LIKE '5eed%' AND m.deleted_at IS NULL AND (m.visibility = 'friends' OR EXISTS (SELECT 1 FROM collection_memories cm JOIN collection_members mem ON mem.collection_id = cm.collection_id AND mem.user_id = d.id WHERE cm.memory_id = m.id))
   AND (CONV(SUBSTR(MD5(CONCAT(CONCAT(m.id, d.id), 'hc')),1,6),16,10) % 10) < 3;
 
 INSERT IGNORE INTO reactions (memory_id, user_id, reaction_type, created_at)
 SELECT m.id, d.id, ELT(1 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(m.id, d.id), 'rt')),1,6),16,10) % 6), 'love', 'love', 'like', 'like', 'wow', 'laugh'),
-       LEAST(UTC_TIMESTAMP(), m.created_at + INTERVAL (1 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(m.id, d.id), 'rtt')),1,6),16,10) % 72)) HOUR)
+       LEAST(UTC_TIMESTAMP(), TIMESTAMPADD(HOUR, 1 + (CONV(SUBSTR(MD5(CONCAT(CONCAT(m.id, d.id), 'rtt')),1,6),16,10) % 72), m.created_at))
 FROM memories m JOIN users d ON d.email IN ('nour.elsayed@example.com','omar.khaled@example.com','salma.fathy@example.com','youssef.mansour@example.com','mariam.adel@example.com','karim.hassan@example.com')
 WHERE m.id NOT LIKE '5eed%' AND m.deleted_at IS NULL AND (m.visibility = 'friends' OR EXISTS (SELECT 1 FROM collection_memories cm JOIN collection_members mem ON mem.collection_id = cm.collection_id AND mem.user_id = d.id WHERE cm.memory_id = m.id))
   AND (CONV(SUBSTR(MD5(CONCAT(CONCAT(m.id, d.id), 'hr')),1,6),16,10) % 10) < 5;
