@@ -69,10 +69,10 @@ class MemoryService {
       qb.andWhere("EXISTS (SELECT 1 FROM memory_tags mt WHERE mt.memory_id = m.id AND mt.tag_id = :tagId)", { tagId });
     }
     // Search title and description with LIKE, escaping % and _.
-if (q) {
-  const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
-  qb.andWhere("(m.title LIKE :like OR m.description LIKE :like)", { like });
-}
+    if (q) {
+      const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+      qb.andWhere("(m.title LIKE :like OR m.description LIKE :like)", { like });
+    }
     this.orderTimeline(qb, sort);
 
     // offset/limit (plain SQL LIMIT) is safe because the only join is many-to-one,
@@ -104,13 +104,16 @@ if (q) {
     await this.assertPlaceExists(fields.placeId);
     await this.assertOwnTags(userId, uniqueTagIds);
 
-    const memoryId = await AppDataSource.transaction(async (manager) => {
-      const memory = await manager.save(manager.create(Memory, { ...fields, userId }));
-      if (uniqueTagIds.length) {
-        await manager.createQueryBuilder().relation(Memory, "tags").of(memory.id).add(uniqueTagIds);
-      }
-      return memory.id;
-    });
+    // A failed transaction is rolled back as a whole, so retrying it can't save twice.
+    const memoryId = await withLockRetry(() =>
+      AppDataSource.transaction(async (manager) => {
+        const memory = await manager.save(manager.create(Memory, { ...fields, userId }));
+        if (uniqueTagIds.length) {
+          await manager.createQueryBuilder().relation(Memory, "tags").of(memory.id).add(uniqueTagIds);
+        }
+        return memory.id;
+      }),
+    );
 
     const memory = await this.loadMemoryForViewer(userId, memoryId);
     return successResponse(res, { status: 201, message: "Memory created", data: { memory } });
@@ -168,15 +171,17 @@ if (q) {
     await findOwnMemory(userId, memoryId);
     await this.assertOwnTags(userId, uniqueTagIds);
 
-    await AppDataSource.transaction(async (manager) => {
-      const tags = manager.createQueryBuilder().relation(Memory, "tags").of(memoryId);
-      const current = await tags.loadMany<Tag>();
-      const currentIds = current.map((t) => t.id);
-      await tags.addAndRemove(
-        uniqueTagIds.filter((id) => !currentIds.includes(id)),
-        currentIds.filter((id) => !uniqueTagIds.includes(id)),
-      );
-    });
+    await withLockRetry(() =>
+      AppDataSource.transaction(async (manager) => {
+        const tags = manager.createQueryBuilder().relation(Memory, "tags").of(memoryId);
+        const current = await tags.loadMany<Tag>();
+        const currentIds = current.map((t) => t.id);
+        await tags.addAndRemove(
+          uniqueTagIds.filter((id) => !currentIds.includes(id)),
+          currentIds.filter((id) => !uniqueTagIds.includes(id)),
+        );
+      }),
+    );
 
     const memory = await this.loadMemoryForViewer(userId, memoryId);
     return successResponse(res, { message: "Tags updated", data: { memory } });
