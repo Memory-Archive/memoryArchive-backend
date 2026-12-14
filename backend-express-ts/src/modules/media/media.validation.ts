@@ -1,27 +1,29 @@
 import { z } from "zod";
-import { MEDIA_TYPES } from "../../common/enums";
 import { generalFields, idParams } from "../../common/validation";
 
+const caption = z.string().trim().max(500);
+
 /**
- * Upload metadata. If you upload through the API (e.g. multer), most of these
- * fields come from the file itself and only caption/sortOrder/isCover come from the body.
- * If clients upload directly to storage (presigned URL), they send this after the upload.
+ * POST /memories/:memoryId/media is multipart/form-data. The images come in the
+ * "photo" file field, repeated once per image (1 to 10, see middleware/upload.ts);
+ * everything about a file (size, type, dimensions, URL) is taken from the file and
+ * Cloudinary, not the client. Form fields always arrive as strings, hence the coercion below.
  */
 export const createMedia = {
   params: idParams("memoryId"),
   body: z.object({
-    storageKey: z.string().trim().min(1).max(255),
-    originalFilename: z.string().trim().max(255).nullish(),
-    mediaType: z.enum(MEDIA_TYPES),
-    mimeType: z.string().trim().min(1).max(100),
-    fileSizeBytes: z.number().int().positive(),
-    widthPx: z.number().int().positive().nullish(),
-    heightPx: z.number().int().positive().nullish(),
-    durationSeconds: z.number().min(0).max(999999.99).nullish(),
-    checksumSha256: z.string().regex(/^[a-f0-9]{64}$/i).nullish(),
-    caption: z.string().trim().max(500).nullish(),
-    sortOrder: z.number().int().default(0),
-    isCover: z.boolean().default(false),
+    // One "caption" field per photo, matched by position (the first caption goes with the
+    // first photo). A field repeated in the form arrives as an array, a single one as a
+    // string; both are normalised to an array. Photos without a caption get none.
+    caption: z
+      .union([caption, z.array(caption).max(10)])
+      .optional()
+      .transform((value) => (value === undefined ? [] : Array.isArray(value) ? value : [value])),
+    // Position of the first photo; the others follow as sortOrder + 1, + 2, ...
+    // Leave out to append the photos after the existing ones.
+    sortOrder: z.coerce.number().int().optional(),
+    // Makes the first photo of the upload the memory's cover.
+    isCover: z.stringbool().default(false),
   }),
 };
 
