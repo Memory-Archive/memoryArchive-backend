@@ -7,7 +7,7 @@ import { currentUserId } from "../../middleware/authentication.middleware";
 import { ConflictException, NotFoundException, NotImplementedException, UnauthorizedException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
 import { hashPassword, verifyPassword } from "../../utils/security/hash";
-import type { ChangePasswordDTO, UpdateProfileDTO } from "./user.validation";
+import type { ChangePasswordDTO, DeleteAccountDTO, UpdateProfileDTO } from "./user.validation";
 
 /**
  * TODO:
@@ -100,12 +100,30 @@ class UserService {
     return successResponse(res, { message: "Password changed" });
   };
 
-  // DELETE /users/me  - soft delete (sets deleted_at) and revoke all sessions.
-  // FRIENDS: friendships only CASCADE on a hard delete, so a soft-deleted user's rows stay.
-  // In the same transaction, delete all friendships where they are requester or addressee,
-  // otherwise they keep showing up in other people's friend lists and pending requests.
+  // DELETE /users/me  - body { password }; 401 if wrong.
+  // In one transaction: soft delete the user (sets deleted_at), revoke all their sessions and
+  // delete their friendships. Friendships only CASCADE on a hard delete, so without this the
+  // user would keep showing up in other people's friend lists and pending requests.
+  // Their memories become unreachable: the owner can't log in any more, and with no friendships
+  // left nobody passes the "friends" visibility check.
   deleteMe = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { password } = req.body as DeleteAccountDTO;
+
+    await this.checkPassword(userId, password, "Password is incorrect");
+
+    await AppDataSource.transaction(async (manager) => {
+      await manager.softDelete(User, { id: userId });
+      await this.revokeSessions(manager, userId);
+      await manager
+        .createQueryBuilder()
+        .delete()
+        .from(Friendship)
+        .where("requester_id = :userId OR addressee_id = :userId", { userId })
+        .execute();
+    });
+
+    return successResponse(res, { message: "Account deleted" });
   };
 
   // GET /users/me/sessions  - active (not revoked, not expired) sessions.
