@@ -9,8 +9,6 @@ import {
   UnauthorizedException,
 } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
-import { baseUrl } from "../media/media.view";
-import { toUserResponse } from "../users/user.view";
 import { hashPassword, verifyPassword } from "../../utils/security/hash";
 import {
   ACCESS_TOKEN_TTL_SECONDS,
@@ -54,7 +52,7 @@ class AuthService {
 
     // save() returns the entity we passed in, so strip the hash before responding.
     const { passwordHash: _omit, ...safeUser } = user;
-    return successResponse(res, { status: 201, message: "Account created", data: { user: toUserResponse(baseUrl(req), safeUser) } });
+    return successResponse(res, { status: 201, message: "Account created", data: { user: safeUser } });
   };
 
   // POST /auth/login
@@ -89,7 +87,7 @@ class AuthService {
     const { passwordHash: _omit, ...safeUser } = user;
     return successResponse(res, {
       message: "Logged in",
-      data: { user: toUserResponse(baseUrl(req), { ...safeUser, lastLoginAt: now }), ...tokens },
+      data: { user: { ...safeUser, lastLoginAt: now }, ...tokens },
     });
   };
 
