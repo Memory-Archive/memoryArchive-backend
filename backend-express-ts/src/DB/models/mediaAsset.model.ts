@@ -24,9 +24,13 @@ export class MediaAsset {
   @Column({ name: "user_id", type: "char", length: 36 })
   userId!: string;
 
-  /** Key/path in object storage (S3, R2, local disk, ...). */
+  /** Cloudinary public_id of the file (used to delete it from Cloudinary). */
   @Column({ name: "storage_key", type: "varchar", length: 255, unique: true })
   storageKey!: string;
+
+  /** HTTPS delivery URL returned by Cloudinary. */
+  @Column({ name: "secure_url", type: "varchar", length: 500 })
+  secureUrl!: string;
 
   @Column({ name: "original_filename", type: "varchar", length: 255, nullable: true })
   originalFilename!: string | null;

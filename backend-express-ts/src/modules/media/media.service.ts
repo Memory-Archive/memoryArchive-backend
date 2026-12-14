@@ -1,223 +1,233 @@
 import { createHash } from "node:crypto";
+import type { UploadApiResponse } from "cloudinary";
 import type { Request, Response } from "express";
+import { IsNull } from "typeorm";
 import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
-import { MediaAsset, Memory } from "../../DB/models";
+import { MediaAsset } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
-import { BadRequestException, NotFoundException, NotImplementedException } from "../../utils/errors/app.error";
+import { BadRequestException, NotFoundException } from "../../utils/errors/app.error";
+import { deleteImage, uploadImage } from "../../utils/cloudinary";
 import { successResponse } from "../../utils/response/success.response";
-import { deleteUpload, requireImage, resolveUploadPath, saveUpload } from "../../utils/upload/imageUpload";
-import { canReadMemorySql, findOwnMemory, findReadableMemory } from "../memories/memory.access";
-import { MEDIA_ORDER, baseUrl, loadCoverUrls, loadMemoryMedia, toMediaResponse } from "./media.view";
-import type { CreateMediaDTO, ReorderMediaDTO } from "./media.validation";
+import { findOwnMemory, findReadableMemory } from "../memories/memory.access";
+import type { CreateMediaDTO, ReorderMediaDTO, UpdateMediaDTO } from "./media.validation";
 
 class MediaService {
   private readonly mediaModel = new DBService(MediaAsset);
 
   // PRIVACY: reading media uses the shared memory read check (owner / friend when
   // visibility = 'friends' / collection member). Changing media is owner only.
-  // Both fail with 404, never 403, so nobody can tell that a private photo exists.
-  // Files live in the private uploads/ folder (never served as static files) and are only
-  // reachable through GET /media/:mediaId/file, which runs the read check first.
+  // Photos live on Cloudinary under random public_ids; the stored secure_url is only
+  // returned after the read check. Those URLs are unguessable but not access-controlled,
+  // so anyone who is given one can open it until the photo is removed.
 
   // GET /memories/:memoryId/media  - ordered by sortOrder (needs read access to the memory).
   listForMemory = async (req: Request, res: Response): Promise<Response> => {
+    const viewerId = currentUserId(req);
     const { memoryId } = req.params as { memoryId: string };
-    await findReadableMemory(currentUserId(req), memoryId);
-    return successResponse(res, { data: await this.memoryMediaView(req, memoryId) });
+
+    await findReadableMemory(viewerId, memoryId);
+    const items = await this.listLive(memoryId);
+    return successResponse(res, { data: { items } });
   };
 
-  // GET /media/:mediaId/file  - streams the file to anyone who can read its memory; 404 otherwise.
-  serveFile = async (req: Request, res: Response): Promise<void> => {
-    const { mediaId } = req.params as { mediaId: string };
-
-    // The inner join also skips media of soft-deleted memories (TypeORM adds deleted_at IS NULL).
-    const media = await this.mediaModel.repo
-      .createQueryBuilder("media")
-      .innerJoin("media.memory", "m")
-      .where("media.id = :mediaId", { mediaId })
-      .andWhere(canReadMemorySql("m"), { viewerId: currentUserId(req) })
-      .getOne();
-    if (!media) throw new NotFoundException("Media not found");
-
-    res.setHeader("Content-Type", media.mimeType);
-    // A media id always maps to the same file, so the app may cache it, but only privately.
-    res.setHeader("Cache-Control", "private, max-age=86400");
-    // helmet defaults to same-origin; the Flutter web app runs on another origin.
-    // The bearer token + read check above is what protects the file.
-    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-
-    await new Promise<void>((resolve, reject) => {
-      res.sendFile(resolveUploadPath(media.storageKey), { dotfiles: "deny" }, (err) => {
-        if (!err) return resolve();
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") return reject(new NotFoundException("Media not found"));
-        reject(err);
-      });
-    });
-  };
-
-  // POST /memories/:memoryId/media   (memory owner only; 404 for anyone else)
-  // multipart/form-data: one image in the "photo" field, JPEG / PNG / WebP / HEIC (checked by
-  // file signature), max 10 MB. Optional text fields: caption, isCover ("true" / "false").
-  // The photo goes to the end of the memory's order. It becomes the cover if isCover is
-  // "true" or the memory has no cover yet (so the first photo is always the cover).
+  // POST /memories/:memoryId/media  (memory owner only), multipart with 1-10 images in "photo".
+  // All files go to Cloudinary first (in parallel); if any upload fails, the ones that did
+  // succeed are deleted again. All rows are then saved in one transaction, so either every
+  // photo is saved or none is; if saving fails, every upload is deleted again.
+  // Photos get consecutive sortOrders in the order they were sent, starting at sortOrder
+  // (or after the existing photos). If isCover, the first photo becomes the cover: the
+  // current cover is unset first in the same transaction (unique live_cover index).
   create = async (req: Request, res: Response): Promise<Response> => {
     const userId = currentUserId(req);
     const { memoryId } = req.params as { memoryId: string };
-    const { caption, isCover } = req.body as CreateMediaDTO;
+    const { caption: captions, sortOrder, isCover } = req.body as CreateMediaDTO;
+    // upload.array() gives an array; the object form only exists for upload.fields().
+    const files = Array.isArray(req.files) ? req.files : (req.files?.photo ?? []);
 
+    if (files.length === 0) throw new BadRequestException('Attach at least one image in the "photo" form field');
+    if (captions.length > files.length) {
+      throw new BadRequestException(`Got ${captions.length} captions for ${files.length} photo(s); send at most one caption per photo`);
+    }
     await findOwnMemory(userId, memoryId);
-    const image = requireImage(req.file, "photo");
-    const file = req.file!;
-    const storageKey = await saveUpload(file.buffer, "memories", image.ext);
 
-    let mediaId: string;
+    const uploaded = await this.uploadAll(files, `memories/${memoryId}`);
+
     try {
-      mediaId = await AppDataSource.transaction(async (manager) => {
-        // Locking the memory row serialises uploads to the same memory, so two at once
-        // can't both take the next sortOrder or both become the cover.
-        const memory = await manager.findOne(Memory, {
-          select: { id: true },
-          where: { id: memoryId, userId },
-          lock: { mode: "pessimistic_write" },
-        });
-        if (!memory) throw new NotFoundException("Memory not found");
+      const items = await AppDataSource.transaction(async (manager) => {
+        if (isCover) {
+          await manager.update(MediaAsset, { memoryId, isCover: true, deletedAt: IsNull() }, { isCover: false });
+        }
 
-        const current = await manager.find(MediaAsset, {
-          select: { id: true, sortOrder: true, isCover: true },
-          where: { memoryId },
-        });
-        const makeCover = isCover || !current.some((m) => m.isCover);
-        if (makeCover) await manager.update(MediaAsset, { memoryId, isCover: true }, { isCover: false });
+        let firstOrder = sortOrder;
+        if (firstOrder === undefined) {
+          const { max } = (await manager
+            .createQueryBuilder(MediaAsset, "media")
+            .select("MAX(media.sortOrder)", "max")
+            .where("media.memoryId = :memoryId", { memoryId })
+            .getRawOne<{ max: number | null }>()) ?? { max: null };
+          firstOrder = max === null ? 0 : Number(max) + 1;
+        }
+        const start = firstOrder;
 
-        const media = await manager.save(
-          manager.create(MediaAsset, {
+        const rows = files.map((file, index) => {
+          const result = uploaded[index]!;
+          return manager.create(MediaAsset, {
             memoryId,
             userId,
-            storageKey,
-            originalFilename: file.originalname ? file.originalname.slice(0, 255) : null,
+            storageKey: result.public_id,
+            secureUrl: result.secure_url,
+            originalFilename: file.originalname.slice(0, 255) || null,
             mediaType: "photo",
-            mimeType: image.mimeType,
-            fileSizeBytes: file.size,
+            mimeType: file.mimetype,
+            fileSizeBytes: result.bytes || file.size,
+            widthPx: result.width || null,
+            heightPx: result.height || null,
             checksumSha256: createHash("sha256").update(file.buffer).digest("hex"),
-            caption: caption || null,
-            sortOrder: current.length ? Math.max(...current.map((m) => m.sortOrder)) + 1 : 0,
-            isCover: makeCover,
-          }),
-        );
-        return media.id;
+            processingStatus: "ready",
+            caption: captions[index] || null,
+            sortOrder: start + index,
+            isCover: isCover && index === 0,
+          });
+        });
+
+        // Saved one by one so the rows are inserted in the order the photos were sent.
+        const saved: MediaAsset[] = [];
+        for (const row of rows) saved.push(await manager.save(row));
+        return saved;
       });
+
+      const message = items.length === 1 ? "Photo uploaded" : `${items.length} photos uploaded`;
+      // `media` (the first photo) is kept for clients written against the single-photo response.
+      return successResponse(res, { status: 201, message, data: { items, media: items[0] } });
     } catch (err) {
-      // Nothing points at the file if the row wasn't saved.
-      await deleteUpload(storageKey);
+      await this.deleteUploads(uploaded.map((u) => u.public_id));
       throw err;
     }
-
-    const view = await this.memoryMediaView(req, memoryId);
-    return successResponse(res, {
-      status: 201,
-      message: "Photo uploaded",
-      data: { media: view.items.find((m) => m.id === mediaId), ...view },
-    });
   };
 
-  // PATCH /memories/:memoryId/media/order  (owner only)
-  // Body { mediaIds } must list every media item of the memory exactly once, in the new
-  // order; sortOrder becomes the array index. Anything else is a 400, so a stale list from
-  // the app can't silently leave items out of order.
+  // PATCH /memories/:memoryId/media/order  - set sortOrder from the array position.
+  // mediaIds must list every live photo of the memory exactly once.
   reorder = async (req: Request, res: Response): Promise<Response> => {
     const userId = currentUserId(req);
     const { memoryId } = req.params as { memoryId: string };
     const { mediaIds } = req.body as ReorderMediaDTO;
 
     await findOwnMemory(userId, memoryId);
-    if (new Set(mediaIds).size !== mediaIds.length) throw new BadRequestException("mediaIds contains duplicates");
+
+    const requested = new Set(mediaIds);
+    const live = await this.mediaModel.find({ where: { memoryId }, select: { id: true } });
+    if (
+      requested.size !== mediaIds.length ||
+      live.length !== mediaIds.length ||
+      !live.every((m) => requested.has(m.id))
+    ) {
+      throw new BadRequestException("mediaIds must list every photo of this memory exactly once");
+    }
 
     await AppDataSource.transaction(async (manager) => {
-      const current = await manager.find(MediaAsset, {
-        select: { id: true },
-        where: { memoryId },
-        lock: { mode: "pessimistic_write" },
-      });
-      const currentIds = new Set(current.map((m) => m.id));
-      if (currentIds.size !== mediaIds.length || !mediaIds.every((id) => currentIds.has(id))) {
-        throw new BadRequestException("mediaIds must list every media item of this memory exactly once");
-      }
-      for (const [sortOrder, id] of mediaIds.entries()) {
-        await manager.update(MediaAsset, { id, memoryId }, { sortOrder });
+      for (const [index, id] of mediaIds.entries()) {
+        await manager.update(MediaAsset, { id, memoryId }, { sortOrder: index });
       }
     });
 
-    return successResponse(res, { message: "Media reordered", data: await this.memoryMediaView(req, memoryId) });
+    const items = await this.listLive(memoryId);
+    return successResponse(res, { message: "Photos reordered", data: { items } });
   };
 
   // PATCH /media/:mediaId  (owner only)
   update = async (req: Request, res: Response): Promise<Response> => {
-    throw new NotImplementedException();
+    const userId = currentUserId(req);
+    const { mediaId } = req.params as { mediaId: string };
+    const changes = req.body as UpdateMediaDTO;
+
+    await this.findOwnMedia(userId, mediaId);
+    await this.mediaModel.update({ id: mediaId }, changes);
+
+    const media = await this.findOwnMedia(userId, mediaId);
+    return successResponse(res, { message: "Photo updated", data: { media } });
   };
 
-  // PUT /media/:mediaId/cover  (owner only, photos only)
-  // Makes this photo the memory's cover. The old cover is unset first, in the same
-  // transaction, because the live_cover unique index allows one cover per memory.
+  // PUT /media/:mediaId/cover  - make this the memory's cover (unset the old one in the same transaction).
   setCover = async (req: Request, res: Response): Promise<Response> => {
-    const media = await this.findOwnMedia(currentUserId(req), (req.params as { mediaId: string }).mediaId);
-    if (media.mediaType !== "photo") throw new BadRequestException("Only a photo can be the cover");
+    const userId = currentUserId(req);
+    const { mediaId } = req.params as { mediaId: string };
 
+    const media = await this.findOwnMedia(userId, mediaId);
     if (!media.isCover) {
       await AppDataSource.transaction(async (manager) => {
-        await manager.update(MediaAsset, { memoryId: media.memoryId, isCover: true }, { isCover: false });
-        await manager.update(MediaAsset, { id: media.id }, { isCover: true });
+        await manager.update(
+          MediaAsset,
+          { memoryId: media.memoryId, isCover: true, deletedAt: IsNull() },
+          { isCover: false },
+        );
+        await manager.update(MediaAsset, { id: mediaId }, { isCover: true });
       });
+      media.isCover = true;
     }
 
-    return successResponse(res, { message: "Cover updated", data: await this.memoryMediaView(req, media.memoryId) });
+    return successResponse(res, { message: "Cover photo set", data: { media } });
   };
 
-  // DELETE /media/:mediaId  (owner only)
-  // Deletes the row (collections / saved places pointing at it get NULL, comparisons using
-  // it are removed by the DB), then the file. If it was the cover, the next photo in
-  // display order becomes the cover in the same transaction.
+  // DELETE /media/:mediaId  - deletes the file from Cloudinary, then soft-deletes the row.
+  // Cloudinary goes first so a failure never leaves a "deleted" photo still online;
+  // a retry is safe because an already-deleted image counts as deleted.
   remove = async (req: Request, res: Response): Promise<Response> => {
-    const media = await this.findOwnMedia(currentUserId(req), (req.params as { mediaId: string }).mediaId);
+    const userId = currentUserId(req);
+    const { mediaId } = req.params as { mediaId: string };
 
-    await AppDataSource.transaction(async (manager) => {
-      await manager.delete(MediaAsset, { id: media.id });
-      if (!media.isCover) return;
-      const next = await manager.findOne(MediaAsset, {
-        select: { id: true },
-        where: { memoryId: media.memoryId, mediaType: "photo" },
-        order: MEDIA_ORDER,
-      });
-      if (next) await manager.update(MediaAsset, { id: next.id }, { isCover: true });
-    });
-    // After the commit: a failed file delete only leaves an orphan file, never a broken row.
-    await deleteUpload(media.storageKey);
+    const media = await this.findOwnMedia(userId, mediaId);
+    await deleteImage(media.storageKey);
+    await this.mediaModel.softDelete({ id: mediaId });
 
-    return successResponse(res, { message: "Media deleted", data: await this.memoryMediaView(req, media.memoryId) });
+    return successResponse(res, { message: "Photo deleted" });
   };
 
-  /** A media item whose memory the user owns (memory not deleted), or 404. */
-  private findOwnMedia = async (userId: string, mediaId: string): Promise<MediaAsset> => {
+  /**
+   * Uploads every file to Cloudinary in parallel; results are in the same order as files.
+   * If any upload fails, the ones that succeeded are deleted again and the first error is thrown.
+   */
+  private async uploadAll(files: Express.Multer.File[], folder: string): Promise<UploadApiResponse[]> {
+    const results = await Promise.allSettled(files.map((file) => uploadImage(file.buffer, folder)));
+    const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (!failed) return results.map((r) => (r as PromiseFulfilledResult<UploadApiResponse>).value);
+
+    const succeeded = results.flatMap((r) => (r.status === "fulfilled" ? [r.value.public_id] : []));
+    await this.deleteUploads(succeeded);
+    throw failed.reason;
+  }
+
+  /** Best-effort removal of Cloudinary uploads whose rows were never saved; failures are only logged. */
+  private async deleteUploads(publicIds: string[]): Promise<void> {
+    await Promise.all(
+      publicIds.map((publicId) =>
+        deleteImage(publicId).catch((cleanupErr) =>
+          console.error(`Could not delete orphaned Cloudinary image ${publicId}:`, cleanupErr),
+        ),
+      ),
+    );
+  }
+
+  /** Live (not soft-deleted) media of a memory in display order. */
+  private listLive(memoryId: string): Promise<MediaAsset[]> {
+    return this.mediaModel.find({ where: { memoryId }, order: { sortOrder: "ASC", createdAt: "ASC" } });
+  }
+
+  /**
+   * Loads a live media item whose memory the user owns and has not deleted, or
+   * throws 404 (also for other people's media, so nobody can tell it exists).
+   */
+  private async findOwnMedia(userId: string, mediaId: string): Promise<MediaAsset> {
     const media = await this.mediaModel.repo
       .createQueryBuilder("media")
       .innerJoin("media.memory", "m")
       .where("media.id = :mediaId", { mediaId })
       .andWhere("m.userId = :userId", { userId })
+      .andWhere("m.deletedAt IS NULL")
       .getOne();
-    if (!media) throw new NotFoundException("Media not found");
+    if (!media) throw new NotFoundException("Photo not found");
     return media;
-  };
-
-  /** `{ memoryId, coverUrl, items }`: the memory's media in display order with URLs. */
-  private memoryMediaView = async (req: Request, memoryId: string) => {
-    const base = baseUrl(req);
-    const [media, covers] = await Promise.all([loadMemoryMedia(memoryId), loadCoverUrls(base, [memoryId])]);
-    return {
-      memoryId,
-      coverUrl: covers.get(memoryId) ?? null,
-      items: media.map((m) => toMediaResponse(base, m)),
-    };
-  };
+  }
 }
 
 export default new MediaService();

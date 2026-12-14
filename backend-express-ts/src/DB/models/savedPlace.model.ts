@@ -49,11 +49,15 @@ export class SavedPlace {
   coverMediaId!: string | null;
 
   /**
-   * Cover photo uploaded for this saved place (PUT /saved-places/:id/cover), relative to
-   * the uploads folder, e.g. "saved-places/<uuid>.jpg". Never sent to clients: they get `coverUrl`.
+   * Cloudinary public_id of the cover photo uploaded with PUT /saved-places/:id/cover
+   * (used to delete it). Not loaded by default, so it is never sent to clients.
    */
-  @Column({ name: "cover_path", type: "varchar", length: 255, nullable: true })
-  coverPath!: string | null;
+  @Column({ name: "cover_public_id", type: "varchar", length: 255, nullable: true, select: false })
+  coverPublicId!: string | null;
+
+  /** HTTPS delivery URL of the uploaded cover photo, returned by Cloudinary. */
+  @Column({ name: "cover_url", type: "varchar", length: 500, nullable: true })
+  coverUrl!: string | null;
 
   @CreateDateColumn({ name: "created_at", type: "datetime" })
   createdAt!: Date;
