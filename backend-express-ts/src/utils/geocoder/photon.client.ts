@@ -122,15 +122,26 @@ const callPhoton = async (path: string, params: Record<string, string | number |
   return places;
 };
 
-/** Places matching `q`, ranked closer to (lat, lng) when given. Throws 503 if the geocoder fails. */
-export const searchGeocoder = (params: { q: string; lat?: number; lng?: number; limit: number; lang?: GeocoderLang }) =>
-  callPhoton("/api", {
+/**
+ * Places matching `q`, ranked closer to (lat, lng) when given. Throws 503 if the geocoder fails.
+ *
+ * Photon's default location bias is weak: with more than a handful of results, famous
+ * places far away (a "Rainbow" village in the US) push out nearby ones. A lower
+ * location_bias_scale gives the distance more weight, and zoom 12 (city level) widens
+ * the area that counts as near; the caller still re-ranks by distance.
+ */
+export const searchGeocoder = (params: { q: string; lat?: number; lng?: number; limit: number; lang?: GeocoderLang }) => {
+  const hasPoint = params.lat !== undefined && params.lng !== undefined;
+  return callPhoton("/api", {
     q: params.q,
     lat: params.lat,
     lon: params.lng,
+    location_bias_scale: hasPoint ? 0.1 : undefined,
+    zoom: hasPoint ? 12 : undefined,
     limit: params.limit,
     lang: params.lang && params.lang !== "default" ? params.lang : undefined,
   });
+};
 
 /** OSM objects closest to (lat, lng), nearest first. Throws 503 if the geocoder fails. */
 export const reverseGeocoder = (params: { lat: number; lng: number; radiusKm: number; limit: number; lang?: GeocoderLang }) =>

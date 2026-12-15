@@ -21,6 +21,8 @@ const KM_PER_DEGREE_LAT = 111.045;
 const LOOKUP_CACHE_SECONDS = 24 * 60 * 60;
 const REVERSE_CACHE_SECONDS = 7 * 24 * 60 * 60;
 const NEARBY_LIMIT = 10;
+/** Lookup results closer than this to the user's point are listed first. */
+const LOOKUP_NEAR_KM = 50;
 
 /** Haversine distance in km between (:lat, :lng) and the row's place, as SQL. */
 const DISTANCE_SQL = `(${EARTH_RADIUS_KM} * 2 * ASIN(SQRT(
@@ -225,8 +227,12 @@ class PlaceService {
       saved.push(withDistance(place));
     }
 
-    const external = (geocoded ?? [])
-      .filter((place) => !savedOsmIds.has(place.providerPlaceId))
+    // With a point, results within LOOKUP_NEAR_KM come first (in the geocoder's order),
+    // then the rest: the geocoder alone still mixes in far-away famous places.
+    const isNear = (place: GeocodedPlace) =>
+      !point || distanceKm(point.lat, point.lng, place.latitude, place.longitude) <= LOOKUP_NEAR_KM;
+    const notSaved = (geocoded ?? []).filter((place) => !savedOsmIds.has(place.providerPlaceId));
+    const external = [...notSaved.filter(isNear), ...notSaved.filter((place) => !isNear(place))]
       .slice(0, limit)
       .map(withDistance);
 
