@@ -32,7 +32,16 @@ export interface GeocodedPlace {
   providerPlaceId: string;
   /** OSM tag, e.g. "amenity:cafe", "tourism:museum", "highway:residential". */
   category: string | null;
+  /**
+   * False when the OSM object has no name of its own and `name` is its street or area
+   * (e.g. an unnamed building). Internal: kept so it survives the Redis cache, and
+   * removed with `withoutInternalFields` before a place goes into a response.
+   */
+  named: boolean;
 }
+
+/** A geocoder result as the API returns it (internal fields removed). */
+export const withoutInternalFields = ({ named: _named, ...place }: GeocodedPlace) => place;
 
 interface PhotonFeature {
   geometry?: { coordinates?: [number, number] };
@@ -60,8 +69,13 @@ const buildAddress = (p: Record<string, unknown>): string | null => {
 /** OSM objects that are areas or roads rather than a place someone visits. */
 const NON_POI_KEYS = new Set(["highway", "place", "boundary"]);
 
+/**
+ * A named place someone visits (cafe, museum, ...). Unnamed objects, such as a building
+ * labelled only by its street, are an address, not a place. `named !== false` so results
+ * cached before the flag existed still count as named.
+ */
 export const isPointOfInterest = (place: GeocodedPlace): boolean =>
-  !place.category || !NON_POI_KEYS.has(place.category.split(":")[0]!);
+  place.named !== false && (!place.category || !NON_POI_KEYS.has(place.category.split(":")[0]!));
 
 const toPlace = (feature: PhotonFeature): GeocodedPlace | null => {
   const p = feature.properties ?? {};
@@ -88,6 +102,7 @@ const toPlace = (feature: PhotonFeature): GeocodedPlace | null => {
     provider: OSM_PROVIDER,
     providerPlaceId: `${osmType}${osmId}`,
     category: key ? `${key}:${value ?? ""}` : null,
+    named: str(p.name) !== undefined,
   };
 };
 
