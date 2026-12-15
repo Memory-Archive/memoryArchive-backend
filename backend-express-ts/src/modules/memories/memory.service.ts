@@ -205,9 +205,9 @@ class MemoryService {
   // 503 if the AI service is down (the app can fall back to GET /memories?q=...).
   search = async (req: Request, res: Response): Promise<Response> => {
     const userId = currentUserId(req);
-    const { q, from, to, limit } = req.query as unknown as SearchMemoriesQuery;
+    const { q, from, to, limit, minScore } = req.query as unknown as SearchMemoriesQuery;
 
-    const hits = await searchMemoryIdsInAi({ userId, query: q, from, to, limit });
+    const hits = await searchMemoryIdsInAi({ userId, query: q, from, to, limit, minScore });
     const ids = hits.map((h) => h.memory_id);
     if (!ids.length) return successResponse(res, { data: { items: [] } });
 
@@ -220,11 +220,15 @@ class MemoryService {
       .getMany();
 
     const byId = new Map(found.map((m) => [m.id, m]));
+    const scoreById = new Map(hits.map((h) => [h.memory_id, h.score]));
     const items = ids.map((id) => byId.get(id)).filter((m): m is Memory => m !== undefined);
     const tagsByMemory = await this.loadTags(items.map((m) => m.id));
 
+    // score: how close the memory is to the query (cosine similarity, higher = closer).
     return successResponse(res, {
-      data: { items: items.map((m) => ({ ...m, tags: tagsByMemory.get(m.id) ?? [] })) },
+      data: {
+        items: items.map((m) => ({ ...m, tags: tagsByMemory.get(m.id) ?? [], score: scoreById.get(m.id) })),
+      },
     });
   };
 
