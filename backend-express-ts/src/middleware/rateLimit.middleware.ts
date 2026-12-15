@@ -42,3 +42,15 @@ export const signupRateLimit = rateLimit({
   legacyHeaders: false,
   handler: tooManyAttempts,
 });
+
+// GET /places/lookup and /places/reverse call an outside geocoder that only allows fair use.
+// 60 a minute per IP is plenty for search-as-you-type with a short debounce in the app.
+export const geocoderRateLimit = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  keyGenerator: clientIp,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  handler: (_req: Request, res: Response) =>
+    res.status(429).json({ message: "Too many searches. Try again in a minute." }),
+});
