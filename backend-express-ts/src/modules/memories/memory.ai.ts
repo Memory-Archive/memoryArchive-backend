@@ -2,16 +2,11 @@ import { z } from "zod";
 import { generalFields } from "../../common/validation";
 import { AppDataSource } from "../../DB/DBconnection";
 import { Memory } from "../../DB/models";
+import { aiKey, callAi } from "../../utils/ai/aiClient";
 import { AppError } from "../../utils/errors/app.error";
 
 /**
- * Connection to the AI service (semantic memory search, separate Python service).
- *
- * Express is the only caller. Every request carries X-Internal-Key.
- * Settings come from .env:
- *   AI_SERVICE_URL   e.g. http://localhost:8000
- *   AI_INTERNAL_KEY  same value as INTERNAL_API_KEY in the AI service's .env
- * If AI_INTERNAL_KEY is empty, indexing is skipped and search returns 503.
+ * Semantic memory search through the AI service (connection settings: utils/ai/aiClient.ts).
  *
  * indexMemoryInAi / deleteMemoryFromAi never throw: the AI being down must not
  * break saving or deleting a memory. Call them without `await` after the DB write.
@@ -27,18 +22,6 @@ export const searchMemories = {
   }),
 };
 export type SearchMemoriesQuery = z.infer<typeof searchMemories.query>;
-
-const TIMEOUT_MS = 5000;
-
-const aiUrl = (): string => process.env.AI_SERVICE_URL || "http://localhost:8000";
-const aiKey = (): string => process.env.AI_INTERNAL_KEY || "";
-
-const callAi = (path: string, init: RequestInit): Promise<Response> =>
-  fetch(`${aiUrl()}${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", "X-Internal-Key": aiKey() },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
 
 const toDateString = (value: string | Date): string =>
   typeof value === "string" ? value.slice(0, 10) : value.toISOString().slice(0, 10);
