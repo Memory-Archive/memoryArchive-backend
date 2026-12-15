@@ -29,8 +29,13 @@ export const changePassword = {
     }),
 };
 
+export const deleteAccount = {
+  body: z.object({ password: z.string().min(1) }),
+};
+
 export const userIdParam = { params: idParams("userId") };
 export const sessionIdParam = { params: idParams("sessionId") };
 
 export type UpdateProfileDTO = z.infer<typeof updateProfile.body>;
 export type ChangePasswordDTO = z.infer<typeof changePassword.body>;
+export type DeleteAccountDTO = z.infer<typeof deleteAccount.body>;

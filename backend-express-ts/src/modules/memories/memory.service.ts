@@ -1,11 +1,13 @@
 import type { Request, Response } from "express";
-import { In, type SelectQueryBuilder } from "typeorm";
+import { In, IsNull, type SelectQueryBuilder } from "typeorm";
 import { AppDataSource } from "../../DB/DBconnection";
 import { DBService } from "../../DB/db.service";
+import { withLockRetry } from "../../DB/lockErrors";
 import { Friendship, Memory, Place, Tag, User } from "../../DB/models";
 import { currentUserId } from "../../middleware/authentication.middleware";
 import { BadRequestException, NotFoundException } from "../../utils/errors/app.error";
 import { successResponse } from "../../utils/response/success.response";
+import { loadCoverUrls } from "../media/media.view";
 import { canReadMemorySql, findOwnMemory, isFriendOfOwnerSql } from "./memory.access";
 import { deleteMemoryFromAi, indexMemoryInAi, searchMemoryIdsInAi, type SearchMemoriesQuery } from "./memory.ai";
 import type {
@@ -68,10 +70,10 @@ class MemoryService {
       qb.andWhere("EXISTS (SELECT 1 FROM memory_tags mt WHERE mt.memory_id = m.id AND mt.tag_id = :tagId)", { tagId });
     }
     // Search title and description with LIKE, escaping % and _.
-if (q) {
-  const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
-  qb.andWhere("(m.title LIKE :like OR m.description LIKE :like)", { like });
-}
+    if (q) {
+      const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+      qb.andWhere("(m.title LIKE :like OR m.description LIKE :like)", { like });
+    }
     this.orderTimeline(qb, sort);
 
     // offset/limit (plain SQL LIMIT) is safe because the only join is many-to-one,
@@ -81,11 +83,12 @@ if (q) {
       .limit(limit)
       .getManyAndCount();
 
-    const tagsByMemory = await this.loadTags(items.map((m) => m.id));
+    const ids = items.map((m) => m.id);
+    const [tagsByMemory, covers] = await Promise.all([this.loadTags(ids), loadCoverUrls(ids)]);
 
     return successResponse(res, {
       data: {
-        items: items.map((m) => ({ ...m, tags: tagsByMemory.get(m.id) ?? [] })),
+        items: items.map((m) => ({ ...m, coverUrl: covers.get(m.id) ?? null, tags: tagsByMemory.get(m.id) ?? [] })),
         meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
       },
     });
@@ -102,13 +105,16 @@ if (q) {
     await this.assertPlaceExists(fields.placeId);
     await this.assertOwnTags(userId, uniqueTagIds);
 
-    const memoryId = await AppDataSource.transaction(async (manager) => {
-      const memory = await manager.save(manager.create(Memory, { ...fields, userId }));
-      if (uniqueTagIds.length) {
-        await manager.createQueryBuilder().relation(Memory, "tags").of(memory.id).add(uniqueTagIds);
-      }
-      return memory.id;
-    });
+    // A failed transaction is rolled back as a whole, so retrying it can't save twice.
+    const memoryId = await withLockRetry(() =>
+      AppDataSource.transaction(async (manager) => {
+        const memory = await manager.save(manager.create(Memory, { ...fields, userId }));
+        if (uniqueTagIds.length) {
+          await manager.createQueryBuilder().relation(Memory, "tags").of(memory.id).add(uniqueTagIds);
+        }
+        return memory.id;
+      }),
+    );
 
     // Not awaited: the user's response never waits for the AI service.
     void indexMemoryInAi(memoryId);
@@ -135,8 +141,17 @@ if (q) {
 
     await findOwnMemory(userId, memoryId);
     await this.assertPlaceExists(changes.placeId);
+<<<<<<< HEAD
     await this.memoryModel.update({ id: memoryId }, changes);
     void indexMemoryInAi(memoryId);
+=======
+    // One autocommit UPDATE, guarded by owner + not deleted, so it can't hit a memory
+    // that was deleted between the check above and this write.
+    const affected = await withLockRetry(() =>
+      this.memoryModel.update({ id: memoryId, userId, deletedAt: IsNull() }, changes),
+    );
+    if (!affected) throw new NotFoundException("Memory not found");
+>>>>>>> b2f9b874c76286358110057793fc369a6ff876e9
 
     const memory = await this.loadMemoryForViewer(userId, memoryId);
     return successResponse(res, { message: "Memory updated", data: { memory } });
@@ -147,9 +162,18 @@ if (q) {
     const userId = currentUserId(req);
     const { memoryId } = req.params as { memoryId: string };
 
+<<<<<<< HEAD
     await findOwnMemory(userId, memoryId);
     await this.memoryModel.softDelete({ id: memoryId });
     void deleteMemoryFromAi(memoryId);
+=======
+    // Owner + not-yet-deleted are part of the UPDATE itself: 0 rows means it isn't
+    // the user's memory or it is already deleted (404 either way, see header).
+    const affected = await withLockRetry(() =>
+      this.memoryModel.softDelete({ id: memoryId, userId, deletedAt: IsNull() }),
+    );
+    if (!affected) throw new NotFoundException("Memory not found");
+>>>>>>> b2f9b874c76286358110057793fc369a6ff876e9
     return successResponse(res, { message: "Memory deleted" });
   };
 
@@ -162,6 +186,7 @@ if (q) {
     await findOwnMemory(userId, memoryId);
     await this.assertOwnTags(userId, uniqueTagIds);
 
+<<<<<<< HEAD
     await AppDataSource.transaction(async (manager) => {
       const tags = manager.createQueryBuilder().relation(Memory, "tags").of(memoryId);
       const current = await tags.loadMany<Tag>();
@@ -172,6 +197,19 @@ if (q) {
       );
     });
     void indexMemoryInAi(memoryId);
+=======
+    await withLockRetry(() =>
+      AppDataSource.transaction(async (manager) => {
+        const tags = manager.createQueryBuilder().relation(Memory, "tags").of(memoryId);
+        const current = await tags.loadMany<Tag>();
+        const currentIds = current.map((t) => t.id);
+        await tags.addAndRemove(
+          uniqueTagIds.filter((id) => !currentIds.includes(id)),
+          currentIds.filter((id) => !uniqueTagIds.includes(id)),
+        );
+      }),
+    );
+>>>>>>> b2f9b874c76286358110057793fc369a6ff876e9
 
     const memory = await this.loadMemoryForViewer(userId, memoryId);
     return successResponse(res, { message: "Tags updated", data: { memory } });
@@ -231,9 +269,11 @@ if (q) {
       .limit(limit)
       .getManyAndCount();
 
+    const covers = await loadCoverUrls(items.map((m) => m.id));
+
     return successResponse(res, {
       data: {
-        items: items.map((m) => this.toSharedView(m)),
+        items: items.map((m) => ({ ...this.toSharedView(m), coverUrl: covers.get(m.id) ?? null })),
         meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
       },
     });
@@ -259,13 +299,15 @@ if (q) {
       .addOrderBy("m.id", "DESC")
       .getMany();
 
-    const tagsByMemory = await this.loadTags(items.map((m) => m.id));
+    const ids = items.map((m) => m.id);
+    const [tagsByMemory, covers] = await Promise.all([this.loadTags(ids), loadCoverUrls(ids)]);
 
     return successResponse(res, {
       data: {
         date,
         items: items.map((m) => ({
           ...m,
+          coverUrl: covers.get(m.id) ?? null,
           tags: tagsByMemory.get(m.id) ?? [],
           yearsAgo: year - Number(m.memoryDate.slice(0, 4)),
         })),
@@ -305,12 +347,13 @@ if (q) {
       .limit(limit)
       .getManyAndCount();
 
+    const covers = await loadCoverUrls(items.map((m) => m.id));
     let data: unknown[];
     if (isSelf) {
       const tagsByMemory = await this.loadTags(items.map((m) => m.id));
-      data = items.map((m) => ({ ...m, tags: tagsByMemory.get(m.id) ?? [] }));
+      data = items.map((m) => ({ ...m, coverUrl: covers.get(m.id) ?? null, tags: tagsByMemory.get(m.id) ?? [] }));
     } else {
-      data = items.map(({ isFavourite, ...m }) => m);
+      data = items.map(({ isFavourite, ...m }) => ({ ...m, coverUrl: covers.get(m.id) ?? null }));
     }
 
     return successResponse(res, {
@@ -320,7 +363,8 @@ if (q) {
 
   /**
    * One memory as the viewer may see it, or 404. Includes place, live media (in sort
-   * order) and owner. The owner also gets tags and isFavourite; everyone else doesn't.
+   * order, each with its Cloudinary `secureUrl`), `coverUrl` and owner. The owner also gets tags and
+   * isFavourite; everyone else doesn't.
    */
   private loadMemoryForViewer = async (viewerId: string, memoryId: string) => {
     const memory = await this.memoryModel.repo
@@ -337,11 +381,13 @@ if (q) {
       .getOne();
     if (!memory) throw new NotFoundException("Memory not found");
 
-    if (memory.userId !== viewerId) return this.toSharedView(memory);
+    const coverUrl = (await loadCoverUrls([memory.id])).get(memory.id) ?? null;
+
+    if (memory.userId !== viewerId) return { ...this.toSharedView(memory), coverUrl };
 
     const { user, ...rest } = memory;
     const tags = (await this.loadTags([memory.id])).get(memory.id) ?? [];
-    return { ...rest, owner: user, tags };
+    return { ...rest, coverUrl, owner: user, tags };
   };
 
   /** A memory as a non-owner sees it: `user` renamed to `owner`, isFavourite removed. */
@@ -351,8 +397,10 @@ if (q) {
     const userId = currentUserId(req);
     const { memoryId } = req.params as { memoryId: string };
 
-    await findOwnMemory(userId, memoryId);
-    await this.memoryModel.update({ id: memoryId }, { isFavourite });
+    const affected = await withLockRetry(() =>
+      this.memoryModel.update({ id: memoryId, userId, deletedAt: IsNull() }, { isFavourite }),
+    );
+    if (!affected) throw new NotFoundException("Memory not found");
     return successResponse(res, {
       message: isFavourite ? "Added to favourites" : "Removed from favourites",
       data: { memoryId, isFavourite },
