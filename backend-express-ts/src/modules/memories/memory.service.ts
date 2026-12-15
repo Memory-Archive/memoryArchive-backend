@@ -141,17 +141,13 @@ class MemoryService {
 
     await findOwnMemory(userId, memoryId);
     await this.assertPlaceExists(changes.placeId);
-<<<<<<< HEAD
-    await this.memoryModel.update({ id: memoryId }, changes);
-    void indexMemoryInAi(memoryId);
-=======
     // One autocommit UPDATE, guarded by owner + not deleted, so it can't hit a memory
     // that was deleted between the check above and this write.
     const affected = await withLockRetry(() =>
       this.memoryModel.update({ id: memoryId, userId, deletedAt: IsNull() }, changes),
     );
     if (!affected) throw new NotFoundException("Memory not found");
->>>>>>> b2f9b874c76286358110057793fc369a6ff876e9
+    void indexMemoryInAi(memoryId);
 
     const memory = await this.loadMemoryForViewer(userId, memoryId);
     return successResponse(res, { message: "Memory updated", data: { memory } });
@@ -162,18 +158,13 @@ class MemoryService {
     const userId = currentUserId(req);
     const { memoryId } = req.params as { memoryId: string };
 
-<<<<<<< HEAD
-    await findOwnMemory(userId, memoryId);
-    await this.memoryModel.softDelete({ id: memoryId });
-    void deleteMemoryFromAi(memoryId);
-=======
     // Owner + not-yet-deleted are part of the UPDATE itself: 0 rows means it isn't
     // the user's memory or it is already deleted (404 either way, see header).
     const affected = await withLockRetry(() =>
       this.memoryModel.softDelete({ id: memoryId, userId, deletedAt: IsNull() }),
     );
     if (!affected) throw new NotFoundException("Memory not found");
->>>>>>> b2f9b874c76286358110057793fc369a6ff876e9
+    void deleteMemoryFromAi(memoryId);
     return successResponse(res, { message: "Memory deleted" });
   };
 
@@ -186,18 +177,6 @@ class MemoryService {
     await findOwnMemory(userId, memoryId);
     await this.assertOwnTags(userId, uniqueTagIds);
 
-<<<<<<< HEAD
-    await AppDataSource.transaction(async (manager) => {
-      const tags = manager.createQueryBuilder().relation(Memory, "tags").of(memoryId);
-      const current = await tags.loadMany<Tag>();
-      const currentIds = current.map((t) => t.id);
-      await tags.addAndRemove(
-        uniqueTagIds.filter((id) => !currentIds.includes(id)),
-        currentIds.filter((id) => !uniqueTagIds.includes(id)),
-      );
-    });
-    void indexMemoryInAi(memoryId);
-=======
     await withLockRetry(() =>
       AppDataSource.transaction(async (manager) => {
         const tags = manager.createQueryBuilder().relation(Memory, "tags").of(memoryId);
@@ -209,7 +188,7 @@ class MemoryService {
         );
       }),
     );
->>>>>>> b2f9b874c76286358110057793fc369a6ff876e9
+    void indexMemoryInAi(memoryId);
 
     const memory = await this.loadMemoryForViewer(userId, memoryId);
     return successResponse(res, { message: "Tags updated", data: { memory } });
