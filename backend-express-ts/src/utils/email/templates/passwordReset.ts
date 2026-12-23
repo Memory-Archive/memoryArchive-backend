@@ -26,7 +26,7 @@ import type { MailMessage } from "../mailer";
  */
 
 const ART = {
-  header: "https://res.cloudinary.com/dzggzbbnv/image/upload/v1797245748/dawenha/email/reset-header.jpg",
+  header: "https://res.cloudinary.com/dzggzbbnv/image/upload/v1798029978/dawenha/email/reset-header-zekra.jpg",
   sky: "https://res.cloudinary.com/dzggzbbnv/image/upload/v1797245785/dawenha/email/reset-sky.jpg",
   button: "https://res.cloudinary.com/dzggzbbnv/image/upload/v1797245632/dawenha/email/reset-button.png",
 } as const;
@@ -48,7 +48,7 @@ const c = {
 const FONT_HEADING = "'Bricolage Grotesque', 'Space Grotesk', system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 const FONT_BODY = "'Space Grotesk', system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 
-const APP_NAME = "Dawenha";
+const APP_NAME = "Zekra";
 
 export interface PasswordResetEmailInput {
   to: string;
@@ -65,7 +65,7 @@ export const passwordResetEmail = ({ to, name, link, ttlMinutes }: PasswordReset
   const preheader = `Your comet has landed. Choose a new password within ${ttlMinutes} minutes.`;
 
   const text = [
-    "dawenha.",
+    "zekra.",
     "",
     "Your comet has landed.",
     "",
@@ -81,7 +81,7 @@ export const passwordResetEmail = ({ to, name, link, ttlMinutes }: PasswordReset
     "Didn't ask for this? Ignore this email. Your password won't change.",
     "",
     "Every memory becomes a star. Every place, a constellation.",
-    "دوّنها · DAWENHA",
+    "ذكرى · ZEKRA",
   ].join("\n");
 
   return { to, subject, text, html: renderHtml({ name, link, ttlMinutes, subject, preheader }) };
@@ -141,7 +141,7 @@ const renderHtml = (p: { name: string; link: string; ttlMinutes: number; subject
           <!-- Header art: the Forgot screen's sky, envelope constellation, comet, heading -->
           <tr>
             <td bgcolor="${c.bg}" style="${solid(c.bg)}font-size:0;line-height:0;">
-              <img src="${ART.header}" width="600" alt="dawenha. Your comet has landed." style="display:block;width:100%;max-width:600px;height:auto;border:0;${solid(c.bg)}color:${c.accent};font-family:${FONT_HEADING};font-size:28px;font-weight:800;line-height:1.2;">
+              <img src="${ART.header}" width="600" alt="zekra. Your comet has landed." style="display:block;width:100%;max-width:600px;height:auto;border:0;${solid(c.bg)}color:${c.accent};font-family:${FONT_HEADING};font-size:28px;font-weight:800;line-height:1.2;">
             </td>
           </tr>
 
@@ -184,7 +184,7 @@ const renderHtml = (p: { name: string; link: string; ttlMinutes: number; subject
               <p style="margin:26px 0 0 0;font-family:${FONT_BODY};font-size:14px;line-height:1.55;color:${c.muted};text-align:center;">${keep(`<span style="color:${c.muted};">Didn't ask for this? Ignore this email.<br>Your password won't change.</span>`)}</p>
 
               <p style="margin:56px 0 8px 0;font-family:${FONT_BODY};font-size:14px;line-height:1.55;color:${c.fg};text-align:center;">${keep(`<span style="color:${c.fg};">Every memory becomes a star.<br>Every place, a constellation.</span>`)}</p>
-              <p style="margin:0;font-family:${FONT_BODY};font-size:11px;line-height:1.6;letter-spacing:3px;color:${c.muted};text-align:center;">${keep(`<span style="color:${c.muted};">دوّنها &middot; DAWENHA</span>`)}</p>
+              <p style="margin:0;font-family:${FONT_BODY};font-size:11px;line-height:1.6;letter-spacing:3px;color:${c.muted};text-align:center;">${keep(`<span style="color:${c.muted};">ذكرى &middot; ZEKRA</span>`)}</p>
 
               <!--[if gte mso 9]></v:textbox></v:rect><![endif]-->
             </td>
