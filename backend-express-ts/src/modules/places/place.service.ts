@@ -9,6 +9,7 @@ import {
   OSM_PROVIDER,
   reverseGeocoder,
   searchGeocoder,
+  withoutInternalFields,
   type GeocodedPlace,
 } from "../../utils/geocoder/photon.client";
 import { successResponse } from "../../utils/response/success.response";
@@ -21,6 +22,10 @@ const KM_PER_DEGREE_LAT = 111.045;
 const LOOKUP_CACHE_SECONDS = 24 * 60 * 60;
 const REVERSE_CACHE_SECONDS = 7 * 24 * 60 * 60;
 const NEARBY_LIMIT = 10;
+/** Lookup results closer than this to the user's point are listed first. */
+const LOOKUP_NEAR_KM = 50;
+/** OSM keys of cities, neighbourhoods and borders: a last resort as a pin's label. */
+const AREA_KEYS = new Set(["place", "boundary"]);
 
 /** Haversine distance in km between (:lat, :lng) and the row's place, as SQL. */
 const DISTANCE_SQL = `(${EARTH_RADIUS_KM} * 2 * ASIN(SQRT(
@@ -152,12 +157,16 @@ class PlaceService {
       const saved = await this.placeModel.findOneBy({ provider: poi.provider, providerPlaceId: poi.providerPlaceId });
       suggestion = {
         kind: "poi" as const,
-        ...poi,
+        ...withoutInternalFields(poi),
         distanceKm: distanceKm(lat, lng, poi.latitude, poi.longitude),
         placeId: saved?.id ?? null,
       };
     } else if (geocoded?.[0]) {
-      const { name, address, category } = geocoded[0];
+      // No named place near the pin: label the pin with the nearest building or street
+      // (e.g. "50 Street name" for an unnamed building). A city or area node can be
+      // nearest, but its name says little, so it is only used when nothing else is there.
+      const isArea = (place: GeocodedPlace) => AREA_KEYS.has(place.category?.split(":")[0] ?? "");
+      const { name, address, category } = geocoded.find((place) => !isArea(place)) ?? geocoded[0];
       suggestion = {
         kind: "address" as const,
         name,
@@ -225,10 +234,14 @@ class PlaceService {
       saved.push(withDistance(place));
     }
 
-    const external = (geocoded ?? [])
-      .filter((place) => !savedOsmIds.has(place.providerPlaceId))
+    // With a point, results within LOOKUP_NEAR_KM come first (in the geocoder's order),
+    // then the rest: the geocoder alone still mixes in far-away famous places.
+    const isNear = (place: GeocodedPlace) =>
+      !point || distanceKm(point.lat, point.lng, place.latitude, place.longitude) <= LOOKUP_NEAR_KM;
+    const notSaved = (geocoded ?? []).filter((place) => !savedOsmIds.has(place.providerPlaceId));
+    const external = [...notSaved.filter(isNear), ...notSaved.filter((place) => !isNear(place))]
       .slice(0, limit)
-      .map(withDistance);
+      .map((place) => withDistance(withoutInternalFields(place)));
 
     return successResponse(res, { data: { saved, external, geocoderAvailable: geocoded !== null } });
   };

@@ -32,7 +32,16 @@ export interface GeocodedPlace {
   providerPlaceId: string;
   /** OSM tag, e.g. "amenity:cafe", "tourism:museum", "highway:residential". */
   category: string | null;
+  /**
+   * False when the OSM object has no name of its own and `name` is its street or area
+   * (e.g. an unnamed building). Internal: kept so it survives the Redis cache, and
+   * removed with `withoutInternalFields` before a place goes into a response.
+   */
+  named: boolean;
 }
+
+/** A geocoder result as the API returns it (internal fields removed). */
+export const withoutInternalFields = ({ named: _named, ...place }: GeocodedPlace) => place;
 
 interface PhotonFeature {
   geometry?: { coordinates?: [number, number] };
@@ -60,8 +69,13 @@ const buildAddress = (p: Record<string, unknown>): string | null => {
 /** OSM objects that are areas or roads rather than a place someone visits. */
 const NON_POI_KEYS = new Set(["highway", "place", "boundary"]);
 
+/**
+ * A named place someone visits (cafe, museum, ...). Unnamed objects, such as a building
+ * labelled only by its street, are an address, not a place. `named !== false` so results
+ * cached before the flag existed still count as named.
+ */
 export const isPointOfInterest = (place: GeocodedPlace): boolean =>
-  !place.category || !NON_POI_KEYS.has(place.category.split(":")[0]!);
+  place.named !== false && (!place.category || !NON_POI_KEYS.has(place.category.split(":")[0]!));
 
 const toPlace = (feature: PhotonFeature): GeocodedPlace | null => {
   const p = feature.properties ?? {};
@@ -88,6 +102,7 @@ const toPlace = (feature: PhotonFeature): GeocodedPlace | null => {
     provider: OSM_PROVIDER,
     providerPlaceId: `${osmType}${osmId}`,
     category: key ? `${key}:${value ?? ""}` : null,
+    named: str(p.name) !== undefined,
   };
 };
 
@@ -122,15 +137,26 @@ const callPhoton = async (path: string, params: Record<string, string | number |
   return places;
 };
 
-/** Places matching `q`, ranked closer to (lat, lng) when given. Throws 503 if the geocoder fails. */
-export const searchGeocoder = (params: { q: string; lat?: number; lng?: number; limit: number; lang?: GeocoderLang }) =>
-  callPhoton("/api", {
+/**
+ * Places matching `q`, ranked closer to (lat, lng) when given. Throws 503 if the geocoder fails.
+ *
+ * Photon's default location bias is weak: with more than a handful of results, famous
+ * places far away (a "Rainbow" village in the US) push out nearby ones. A lower
+ * location_bias_scale gives the distance more weight, and zoom 12 (city level) widens
+ * the area that counts as near; the caller still re-ranks by distance.
+ */
+export const searchGeocoder = (params: { q: string; lat?: number; lng?: number; limit: number; lang?: GeocoderLang }) => {
+  const hasPoint = params.lat !== undefined && params.lng !== undefined;
+  return callPhoton("/api", {
     q: params.q,
     lat: params.lat,
     lon: params.lng,
+    location_bias_scale: hasPoint ? 0.1 : undefined,
+    zoom: hasPoint ? 12 : undefined,
     limit: params.limit,
     lang: params.lang && params.lang !== "default" ? params.lang : undefined,
   });
+};
 
 /** OSM objects closest to (lat, lng), nearest first. Throws 503 if the geocoder fails. */
 export const reverseGeocoder = (params: { lat: number; lng: number; radiusKm: number; limit: number; lang?: GeocoderLang }) =>
